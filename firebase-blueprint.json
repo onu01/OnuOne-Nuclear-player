@@ -1,0 +1,224 @@
+{
+  "entities": {
+    "TrackRecord": {
+      "title": "TrackRecord",
+      "description": "A favorite or recently played music track from a multi-source streaming provider.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "trackKey": {
+          "type": "string",
+          "description": "Sanitized unique identifier combining source and track ID."
+        },
+        "sourceId": {
+          "type": "string",
+          "enum": ["AUDIUS", "ARCHIVE", "RADIO", "ITUNES", "YOUTUBE_MUSIC", "SPOTIFY", "PODCAST"],
+          "description": "Streaming provider identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track or radio station title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist, creator, or station genre/country."
+        },
+        "album": {
+          "type": "string",
+          "description": "Optional album or collection name."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional HTTPS cover artwork URL."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Playable audio stream URL."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Track duration in seconds (0 for live radio)."
+        },
+        "liveStream": {
+          "type": "boolean",
+          "description": "True if this item is a live radio stream."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "trackKey",
+        "sourceId",
+        "title",
+        "artist",
+        "streamUrl",
+        "durationSec",
+        "liveStream",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "A user-created music playlist synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist display name."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional playlist description."
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Optional cover artwork URL from first track."
+        },
+        "trackCount": {
+          "type": "integer",
+          "description": "Number of tracks currently in the playlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "trackCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlaylistTrackEntry": {
+      "title": "PlaylistTrackEntry",
+      "description": "A track entry inside a user playlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Denormalized authenticated owner UID."
+        },
+        "playlistId": {
+          "type": "string",
+          "description": "Parent playlist document ID."
+        },
+        "trackKey": {
+          "type": "string",
+          "description": "Sanitized unique identifier combining source and track ID."
+        },
+        "sourceId": {
+          "type": "string",
+          "enum": ["AUDIUS", "ARCHIVE", "RADIO", "ITUNES", "YOUTUBE_MUSIC", "SPOTIFY", "PODCAST"],
+          "description": "Streaming provider identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist name."
+        },
+        "album": {
+          "type": "string",
+          "description": "Optional album name."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional HTTPS cover artwork URL."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Playable audio stream URL."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Track duration in seconds."
+        },
+        "liveStream": {
+          "type": "boolean",
+          "description": "True if this item is a live stream."
+        },
+        "position": {
+          "type": "integer",
+          "description": "Sort position in playlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "playlistId",
+        "trackKey",
+        "sourceId",
+        "title",
+        "artist",
+        "streamUrl",
+        "durationSec",
+        "liveStream",
+        "position",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/favorites/{favoriteId}": {
+      "schema": {
+        "$ref": "#/entities/TrackRecord"
+      },
+      "description": "User's favorited tracks across streaming sources."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/TrackRecord"
+      },
+      "description": "User's recently played tracks."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": {
+        "$ref": "#/entities/UserPlaylist"
+      },
+      "description": "User's custom music playlists."
+    },
+    "/users/{userId}/playlists/{playlistId}/tracks/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/PlaylistTrackEntry"
+      },
+      "description": "Tracks belonging to a user's custom playlist."
+    }
+  }
+}

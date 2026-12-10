@@ -1,0 +1,6 @@
+{
+  "name": "OnuOne Nuclear Player",
+  "description": "Multi-source music streaming player inspired by Nuclear with background Media3 playback, unified source search, synced lyrics, queue management, and cloud-synced playlists.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

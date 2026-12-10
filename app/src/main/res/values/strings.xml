@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">OnuOne Nuclear Player</string>
+    <string name="nav_discover">Discover</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_sources">Sources</string>
+    <string name="auth_headline">Stream Without Limits</string>
+    <string name="auth_subtitle">Aggregate music, Bangladeshi &amp; Indian live radio, and podcasts from YouTube Music, Spotify, Audius, and Internet Archive with synced lyrics.</string>
+    <string name="auth_cta_google">Sign in with Google</string>
+    <string name="auth_feature_sources">Multi-source discovery &amp; plugin toggles</string>
+    <string name="auth_feature_lyrics">Synchronized lyrics &amp; background audio</string>
+    <string name="auth_feature_sync">Cloud-synced favorites &amp; playlists</string>
+    <string name="search_placeholder">Search tracks, artists, radio stations...</string>
+    <string name="empty_search_title">Explore Open Audio</string>
+    <string name="empty_search_subtitle">Search across Podcasts, Radio Browser, YouTube Music, Spotify, Audius, Internet Archive, and iTunes in one unified stream.</string>
+    <string name="empty_favorites_title">No Favorites Yet</string>
+    <string name="empty_favorites_subtitle">Tap the heart icon on any track or radio station to save it to your library.</string>
+    <string name="empty_playlists_title">Create Your First Playlist</string>
+    <string name="empty_playlists_subtitle">Mix tracks from any streaming source into a single continuous queue.</string>
+    <string name="empty_history_title">Nothing Played Yet</string>
+    <string name="empty_history_subtitle">Tracks you stream will appear here for instant replay.</string>
+    <string name="empty_queue_title">Queue Is Empty</string>
+    <string name="empty_queue_subtitle">Tap any track to start streaming or add tracks to Up Next.</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="now_playing">Now Playing</string>
+    <string name="lyrics_tab">Lyrics</string>
+    <string name="queue_tab">Queue</string>
+    <string name="live_badge">LIVE</string>
+</resources>
