@@ -14,7 +14,11 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SnapshotMetadata
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -23,16 +27,24 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class CloudSyncStatus {
+    SYNCED,
+    SYNCING,
+    OFFLINE_CACHE
+}
+
+data class SyncedItems<T>(
+    val items: List<T>,
+    val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED
+)
 
 class LibraryRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(context: Context) : this(createConfiguredFirestore(context))
 
     private fun requireUserId(expectedUserId: String? = null): String {
         val uid = auth.currentUser?.uid
@@ -41,6 +53,12 @@ class LibraryRepository(
             check(uid == expectedUserId) { "Signed-in user changed; refusing cross-user access." }
         }
         return uid
+    }
+
+    private fun SnapshotMetadata.toCloudSyncStatus(): CloudSyncStatus = when {
+        hasPendingWrites() -> CloudSyncStatus.SYNCING
+        isFromCache() -> CloudSyncStatus.OFFLINE_CACHE
+        else -> CloudSyncStatus.SYNCED
     }
 
     fun observeFavorites(userId: String): Flow<List<FavoriteTrackDoc>> = flow {
@@ -98,17 +116,21 @@ class LibraryRepository(
         )
     }
 
-    fun observePlaylists(userId: String): Flow<List<UserPlaylistDoc>> = flow {
+    fun observePlaylists(userId: String): Flow<SyncedItems<UserPlaylistDoc>> = flow {
         val uid = requireUserId(userId)
         val path = "users/$uid/playlists"
         emitAll(
             db.collection("users").document(uid).collection("playlists")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    snapshot.toObjects(
+                    val docs = snapshot.toObjects(
                         UserPlaylistDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    SyncedItems(
+                        items = docs,
+                        syncStatus = snapshot.metadata.toCloudSyncStatus()
                     )
                 }
                 .catch { error ->
@@ -125,7 +147,7 @@ class LibraryRepository(
         )
     }
 
-    fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<PlaylistTrackDoc>> = flow {
+    fun observePlaylistTracks(userId: String, playlistId: String): Flow<SyncedItems<PlaylistTrackDoc>> = flow {
         val uid = requireUserId(userId)
         require(playlistId.isNotBlank()) { "Playlist ID must not be blank" }
         val path = "users/$uid/playlists/$playlistId/tracks"
@@ -134,11 +156,15 @@ class LibraryRepository(
                 .collection("playlists").document(playlistId)
                 .collection("tracks")
                 .orderBy("position", Query.Direction.ASCENDING)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    snapshot.toObjects(
+                    val docs = snapshot.toObjects(
                         PlaylistTrackDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    SyncedItems(
+                        items = docs,
+                        syncStatus = snapshot.metadata.toCloudSyncStatus()
                     )
                 }
                 .catch { error ->
@@ -153,6 +179,22 @@ class LibraryRepository(
                     throw error
                 }
         )
+    }
+
+    suspend fun syncPendingWrites(userId: String): Result<Unit> {
+        val path = "users/$userId/playlists"
+        return try {
+            requireUserId(userId)
+            withTimeoutOrNull(8000L) {
+                db.waitForPendingWrites().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun toggleFavorite(userId: String, track: Track, currentlyFavorite: Boolean): Result<Boolean> {
@@ -189,8 +231,8 @@ class LibraryRepository(
             val uid = requireUserId(userId)
             val docRef = db.collection("users").document(uid).collection("history").document(docId)
             docPath = docRef.path
-            val existing = docRef.get().await()
-            if (existing.exists()) {
+            val existing = runCatching { docRef.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
                 val updateMap = mutableMapOf<String, Any>(
                     "title" to track.title.trim().ifBlank { "Untitled Track" }.take(200),
                     "artist" to track.artist.trim().ifBlank { "Unknown Artist" }.take(200),
@@ -243,6 +285,38 @@ class LibraryRepository(
         }
     }
 
+    suspend fun updatePlaylist(
+        userId: String,
+        playlistId: String,
+        name: String,
+        description: String
+    ): Result<Unit> {
+        var docPath = "users/$userId/playlists/$playlistId"
+        return try {
+            val uid = requireUserId(userId)
+            require(playlistId.isNotBlank()) { "Playlist ID cannot be blank" }
+            val cleanName = name.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Playlist name cannot be empty." }
+            val cleanDesc = description.trim().take(300)
+
+            val playlistRef = db.collection("users").document(uid).collection("playlists").document(playlistId)
+            docPath = playlistRef.path
+            playlistRef.update(
+                mapOf(
+                    "name" to cleanName,
+                    "description" to cleanDesc,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deletePlaylist(userId: String, playlistId: String): Result<Unit> {
         var docPath = "users/$userId/playlists/$playlistId"
         return try {
@@ -251,12 +325,23 @@ class LibraryRepository(
             val playlistRef = db.collection("users").document(uid).collection("playlists").document(playlistId)
             docPath = playlistRef.path
             val tracksSnap = playlistRef.collection("tracks").get().await()
-            val batch = db.batch()
-            for (doc in tracksSnap.documents) {
-                batch.delete(doc.reference)
+            val trackChunks = tracksSnap.documents.chunked(450)
+            if (trackChunks.isEmpty()) {
+                val batch = db.batch()
+                batch.delete(playlistRef)
+                batch.commit().await()
+            } else {
+                trackChunks.forEachIndexed { idx, chunk ->
+                    val batch = db.batch()
+                    for (doc in chunk) {
+                        batch.delete(doc.reference)
+                    }
+                    if (idx == trackChunks.lastIndex) {
+                        batch.delete(playlistRef)
+                    }
+                    batch.commit().await()
+                }
             }
-            batch.delete(playlistRef)
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -266,7 +351,13 @@ class LibraryRepository(
         }
     }
 
-    suspend fun addTrackToPlaylist(userId: String, playlistId: String, track: Track, currentCount: Long): Result<Unit> {
+    suspend fun addTrackToPlaylist(
+        userId: String,
+        playlistId: String,
+        track: Track,
+        currentCount: Long,
+        nextPosition: Long = currentCount
+    ): Result<Unit> {
         var docPath = "users/$userId/playlists/$playlistId/tracks"
         return try {
             val uid = requireUserId(userId)
@@ -276,14 +367,14 @@ class LibraryRepository(
             val entryRef = playlistRef.collection("tracks").document(docId)
             docPath = entryRef.path
 
-            val existing = entryRef.get().await()
-            if (existing.exists()) {
+            val existing = runCatching { entryRef.get().await() }.getOrNull()
+            if (existing != null && existing.exists()) {
                 return Result.success(Unit)
             }
 
             val payload = buildTrackPayload(uid, docId, track).toMutableMap()
             payload["playlistId"] = playlistId
-            payload["position"] = currentCount.coerceIn(0L, 10000L)
+            payload["position"] = nextPosition.coerceIn(0L, 10000L)
 
             val playlistUpdates = mutableMapOf<String, Any>(
                 "trackCount" to FieldValue.increment(1L),
@@ -306,7 +397,12 @@ class LibraryRepository(
         }
     }
 
-    suspend fun removeTrackFromPlaylist(userId: String, playlistId: String, entryId: String): Result<Unit> {
+    suspend fun removeTrackFromPlaylist(
+        userId: String,
+        playlistId: String,
+        entryId: String,
+        knownTrackCount: Long = 1L
+    ): Result<Unit> {
         var docPath = "users/$userId/playlists/$playlistId/tracks/$entryId"
         return try {
             val uid = requireUserId(userId)
@@ -315,12 +411,13 @@ class LibraryRepository(
             val entryRef = playlistRef.collection("tracks").document(entryId)
             docPath = entryRef.path
 
+            val countUpdate: Any = if (knownTrackCount <= 0L) 0L else FieldValue.increment(-1L)
             val batch = db.batch()
             batch.delete(entryRef)
             batch.update(
                 playlistRef,
                 mapOf(
-                    "trackCount" to FieldValue.increment(-1L),
+                    "trackCount" to countUpdate,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -330,6 +427,59 @@ class LibraryRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun swapPlaylistTrackOrder(
+        userId: String,
+        playlistId: String,
+        tracks: List<PlaylistTrackDoc>,
+        firstIndex: Int,
+        secondIndex: Int
+    ): Result<Unit> {
+        var docPath = "users/$userId/playlists/$playlistId/tracks"
+        return try {
+            val uid = requireUserId(userId)
+            require(playlistId.isNotBlank()) { "Playlist ID cannot be blank" }
+            if (firstIndex !in tracks.indices || secondIndex !in tracks.indices || firstIndex == secondIndex) {
+                return Result.success(Unit)
+            }
+
+            val reordered = tracks.toMutableList()
+            val moved = reordered.removeAt(firstIndex)
+            reordered.add(secondIndex, moved)
+
+            val playlistRef = db.collection("users").document(uid).collection("playlists").document(playlistId)
+            val batch = db.batch()
+            reordered.forEachIndexed { idx, doc ->
+                val targetPos = idx.toLong().coerceIn(0L, 10000L)
+                if (doc.position != targetPos) {
+                    val entryRef = playlistRef.collection("tracks").document(doc.id)
+                    batch.update(
+                        entryRef,
+                        mapOf(
+                            "position" to targetPos,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            val playlistUpdates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val firstCover = reordered.firstOrNull()?.artworkUrl?.takeIf { it.isNotBlank() }
+            if (firstCover != null) {
+                playlistUpdates["coverUrl"] = firstCover.take(1000)
+            }
+            batch.update(playlistRef, playlistUpdates)
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -358,5 +508,19 @@ class LibraryRepository(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null } as Map<String, Any>
+    }
+
+    companion object {
+        fun createConfiguredFirestore(context: Context): FirebaseFirestore {
+            val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
+            val db = FirebaseFirestore.getInstance(databaseId)
+            runCatching {
+                val settings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())
+                    .build()
+                db.firestoreSettings = settings
+            }
+            return db
+        }
     }
 }

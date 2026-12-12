@@ -208,6 +208,32 @@ internal class StreamingProviderClients(
             null
         }
 
+    suspend fun fetchRelatedYouTubeMusic(videoId: String, limit: Int = 12): List<Track> =
+        withContext(Dispatchers.IO) {
+            if (videoId.isBlank()) return@withContext emptyList()
+            for (host in getPipedHosts()) {
+                try {
+                    val raw = getJsonString("$host/streams/$videoId") ?: continue
+                    val related = JSONObject(raw).optJSONArray("relatedStreams") ?: continue
+                    val parsed = parsePipedSearchItems(related, limit)
+                    if (parsed.isNotEmpty()) return@withContext parsed
+                } catch (e: Exception) {
+                    Log.w(TAG, "Piped relatedStreams failed on $host for $videoId", e)
+                }
+            }
+            for (host in DEFAULT_INVIDIOUS_HOSTS) {
+                try {
+                    val raw = getJsonString("$host/api/v1/videos/$videoId") ?: continue
+                    val recommended = JSONObject(raw).optJSONArray("recommendedVideos") ?: continue
+                    val parsed = parseInvidiousItems(recommended, limit)
+                    if (parsed.isNotEmpty()) return@withContext parsed
+                } catch (e: Exception) {
+                    Log.w(TAG, "Invidious recommendedVideos failed on $host for $videoId", e)
+                }
+            }
+            emptyList()
+        }
+
     private fun pickBestAudioStreamUrl(
         array: JSONArray,
         urlKey: String,

@@ -196,7 +196,7 @@ test("Authenticated owner: playlists and subcollection tracks CRUD + parent gate
   // List playlist tracks succeeds (even when querying as owner)
   await assertSucceeds(playlistRef.collection("tracks").get());
 
-  // Update playlist trackCount & name
+  // Update playlist trackCount, coverUrl, name, and empty description
   await assertSucceeds(
     playlistRef.update({
       trackCount: 1,
@@ -204,17 +204,111 @@ test("Authenticated owner: playlists and subcollection tracks CRUD + parent gate
       updatedAt: new Date(Date.now() - 500),
     })
   );
+  await assertSucceeds(
+    playlistRef.update({
+      name: "Late Night Focus",
+      description: "",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Add second track at position 1 and reorder via batch/update
+  await assertSucceeds(
+    playlistRef.collection("tracks").doc("entry_2").set({
+      ...validFavoritePayload(ALICE_UID, "spotify_track_2"),
+      sourceId: "SPOTIFY",
+      playlistId: "pl_chill",
+      position: 1,
+    })
+  );
+  await assertSucceeds(
+    playlistRef.collection("tracks").doc("entry_1").update({
+      position: 1,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    playlistRef.collection("tracks").doc("entry_2").update({
+      position: 0,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Exact Kotlin repository ordered queries must succeed
+  await assertSucceeds(
+    aliceDb
+      .collection(`users/${ALICE_UID}/playlists`)
+      .orderBy("updatedAt", "desc")
+      .get()
+  );
+  await assertSucceeds(
+    playlistRef.collection("tracks").orderBy("position", "asc").get()
+  );
+
+  // Reject negative trackCount or out-of-range position
+  await assertFails(
+    playlistRef.update({
+      trackCount: -1,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    playlistRef.collection("tracks").doc("entry_1").update({
+      position: -1,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reject immutable field edits on playlist and track entry
+  await assertFails(
+    playlistRef.update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    playlistRef.collection("tracks").doc("entry_1").update({
+      playlistId: "other_pl",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Delete track and playlist succeeds
+  await assertSucceeds(playlistRef.collection("tracks").doc("entry_1").delete());
+  await assertSucceeds(playlistRef.collection("tracks").doc("entry_2").delete());
+  await assertSucceeds(playlistRef.delete());
 });
 
-test("Cross-user isolation: Bob cannot read or write Alice's library", async () => {
+test("Cross-user isolation: Bob cannot read or write Alice's library or playlists", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 2000);
 
   await assertSucceeds(
     aliceDb
       .collection(`users/${ALICE_UID}/favorites`)
       .doc("audius_101")
       .set(validFavoritePayload(ALICE_UID))
+  );
+
+  const alicePlaylistRef = aliceDb
+    .collection(`users/${ALICE_UID}/playlists`)
+    .doc("pl_alice");
+  await assertSucceeds(
+    alicePlaylistRef.set({
+      userId: ALICE_UID,
+      name: "Alice Mix",
+      trackCount: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alicePlaylistRef.collection("tracks").doc("entry_1").set({
+      ...validFavoritePayload(ALICE_UID),
+      playlistId: "pl_alice",
+      position: 0,
+    })
   );
 
   await assertFails(
@@ -240,5 +334,58 @@ test("Cross-user isolation: Bob cannot read or write Alice's library", async () 
       .collection(`users/${ALICE_UID}/history`)
       .doc("audius_101")
       .set(validFavoritePayload(BOB_UID))
+  );
+
+  // Playlist & subcollection isolation
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/playlists`).get()
+  );
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/playlists`).doc("pl_alice").get()
+  );
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/playlists`).doc("pl_bob").set({
+      userId: BOB_UID,
+      name: "Intruder Playlist",
+      trackCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/playlists`).doc("pl_alice").update({
+      name: "Hijacked Playlist",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    bobDb.collection(`users/${ALICE_UID}/playlists`).doc("pl_alice").delete()
+  );
+  await assertFails(
+    bobDb
+      .collection(`users/${ALICE_UID}/playlists/pl_alice/tracks`)
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection(`users/${ALICE_UID}/playlists/pl_alice/tracks`)
+      .doc("entry_2")
+      .set({
+        ...validFavoritePayload(BOB_UID),
+        playlistId: "pl_alice",
+        position: 1,
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection(`users/${ALICE_UID}/playlists/pl_alice/tracks`)
+      .doc("entry_1")
+      .update({ position: 5, updatedAt: new Date(Date.now() - 400) })
+  );
+  await assertFails(
+    bobDb
+      .collection(`users/${ALICE_UID}/playlists/pl_alice/tracks`)
+      .doc("entry_1")
+      .delete()
   );
 });

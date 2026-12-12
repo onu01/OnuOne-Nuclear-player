@@ -1,6 +1,7 @@
 package com.example.data.source
 
 import android.util.Log
+import com.example.model.EndlessRadioPlanner
 import com.example.model.FeaturedMix
 import com.example.model.LyricLine
 import com.example.model.LyricsResult
@@ -149,6 +150,20 @@ class MusicSourceApi {
             emptyList()
         }
     }
+
+    suspend fun fetchAudiusRelated(trackId: String, limit: Int = 14): List<Track> =
+        withContext(Dispatchers.IO) {
+            if (trackId.isBlank()) return@withContext emptyList()
+            try {
+                val host = resolveAudiusHost()
+                val url = "$host/v1/tracks/${encode(trackId)}/related?app_name=$AUDIUS_APP_NAME&limit=$limit"
+                val raw = getJsonString(url) ?: return@withContext emptyList()
+                parseAudiusTrackList(JSONObject(raw).optJSONArray("data"), host)
+            } catch (e: Exception) {
+                Log.w(TAG, "Audius related tracks failed", e)
+                emptyList()
+            }
+        }
 
     suspend fun searchAudius(query: String, limit: Int = 20): List<Track> =
         withContext(Dispatchers.IO) {
@@ -480,6 +495,7 @@ class MusicSourceApi {
                     MusicSource.RADIO -> searchRadioStations(query, 12)
                     MusicSource.ITUNES -> searchItunes(query, 12)
                     MusicSource.PODCAST -> searchPodcasts(query, 12)
+                    MusicSource.LOCAL -> emptyList()
                 }
             }
         }
@@ -495,6 +511,93 @@ class MusicSourceApi {
             }
         }
         merged
+    }
+
+    suspend fun fetchSimilarTracks(
+        seed: Track,
+        enabledSources: Set<MusicSource>,
+        existingQueue: List<Track>,
+        recentlyPlayedKeys: Set<String>,
+        limit: Int = 10
+    ): List<Track> = coroutineScope {
+        val configured = enabledSources.filter { it.isConfigured() }.toSet()
+        if (configured.isEmpty()) return@coroutineScope emptyList()
+
+        val remoteConfigured = configured.filter { it != MusicSource.LOCAL }.toSet()
+        if (remoteConfigured.isEmpty()) return@coroutineScope emptyList()
+
+        val searchSources = if (seed.source == MusicSource.PODCAST) {
+            remoteConfigured.filter { it != MusicSource.RADIO }.toSet()
+        } else {
+            remoteConfigured.filter { it != MusicSource.RADIO && it != MusicSource.PODCAST }.toSet()
+        }.ifEmpty {
+            remoteConfigured.filter { it != MusicSource.RADIO }.toSet()
+        }
+
+        val queries = EndlessRadioPlanner.buildSimilarityQueries(seed)
+        val candidateJobs = mutableListOf<kotlinx.coroutines.Deferred<List<Track>>>()
+
+        if (seed.source == MusicSource.AUDIUS && MusicSource.AUDIUS in configured) {
+            candidateJobs.add(async { fetchAudiusRelated(seed.sourceTrackId, limit = 14) })
+        }
+        if (seed.source == MusicSource.YOUTUBE_MUSIC && MusicSource.YOUTUBE_MUSIC in configured) {
+            candidateJobs.add(async { providerClients.fetchRelatedYouTubeMusic(seed.sourceTrackId, limit = 14) })
+        }
+
+        if (searchSources.isNotEmpty()) {
+            queries.take(2).forEach { query ->
+                candidateJobs.add(
+                    async {
+                        val perQueryJobs = searchSources.map { source ->
+                            async {
+                                when (source) {
+                                    MusicSource.AUDIUS -> searchAudius(query, 10)
+                                    MusicSource.YOUTUBE_MUSIC -> searchYouTubeMusic(query, 10)
+                                    MusicSource.SPOTIFY -> searchSpotify(query, 8)
+                                    MusicSource.ARCHIVE -> searchInternetArchive(query, 6)
+                                    MusicSource.ITUNES -> searchItunes(query, 8)
+                                    MusicSource.PODCAST -> searchPodcasts(query, 6)
+                                    MusicSource.RADIO, MusicSource.LOCAL -> emptyList()
+                                }
+                            }
+                        }
+                        perQueryJobs.awaitAll().flatten()
+                    }
+                )
+            }
+        }
+
+        val initialCandidates = candidateJobs.awaitAll().flatten()
+        var ranked = EndlessRadioPlanner.rankAndFilterCandidates(
+            seed = seed,
+            candidates = initialCandidates,
+            existingQueue = existingQueue,
+            recentlyPlayedKeys = recentlyPlayedKeys,
+            limit = limit
+        )
+
+        // Fallback to trending in active music sources if specific artist/genre queries returned few matches
+        if (ranked.size < 3 && seed.source != MusicSource.PODCAST) {
+            val genreHint = seed.genre.split(",", "•", "/").firstOrNull()?.trim()?.takeIf { it.length >= 3 }
+            val fallbackJobs = buildList {
+                if (MusicSource.AUDIUS in searchSources) {
+                    add(async { fetchAudiusTrending(genre = genreHint, limit = 14) })
+                }
+                if (MusicSource.YOUTUBE_MUSIC in searchSources) {
+                    add(async { fetchYouTubeMusicTrending(genre = genreHint, limit = 12) })
+                }
+            }
+            val fallbackCandidates = initialCandidates + fallbackJobs.awaitAll().flatten()
+            ranked = EndlessRadioPlanner.rankAndFilterCandidates(
+                seed = seed,
+                candidates = fallbackCandidates,
+                existingQueue = existingQueue,
+                recentlyPlayedKeys = recentlyPlayedKeys,
+                limit = limit
+            )
+        }
+
+        ranked
     }
 
     suspend fun fetchLyrics(track: Track): LyricsResult = withContext(Dispatchers.IO) {

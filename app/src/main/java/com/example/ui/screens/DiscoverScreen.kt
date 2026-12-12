@@ -89,6 +89,7 @@ fun DiscoverScreen(
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onStartEndlessRadio: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -454,6 +455,7 @@ fun DiscoverScreen(
                     onPlayNext = { onPlayNext(track) },
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
+                    onStartEndlessRadio = { onStartEndlessRadio(track) },
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
             }

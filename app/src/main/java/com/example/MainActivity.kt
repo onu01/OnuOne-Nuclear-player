@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -42,6 +43,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -73,29 +76,39 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.firestore.LibraryRepository
+import com.example.data.local.LocalMusicRepository
 import com.example.data.preferences.AppSettings
 import com.example.data.preferences.SourcePreferencesRepository
 import com.example.data.source.MusicSourceApi
 import com.example.model.Track
+import com.example.model.UserPlaylistDoc
 import com.example.player.PlayerManager
 import com.example.ui.NuclearViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.AddToPlaylistSheet
+import com.example.ui.components.AudioFocusSheet
+import com.example.ui.components.BottomNavMiniWaveStrip
 import com.example.ui.components.CreatePlaylistDialog
+import com.example.ui.components.EditPlaylistDialog
+import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.PodcastEpisodesSheet
+import com.example.ui.components.RailMiniWaveBadge
+import com.example.ui.components.SleepTimerSheet
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SourcesScreen
+import com.example.ui.theme.AlbumColorExtractor
+import com.example.ui.theme.AlbumDynamicPalette
+import com.example.ui.theme.DynamicColorMode
 import com.example.ui.theme.NuclearTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.serialization.Serializable
 
 @Serializable data object DiscoverRoute
@@ -136,9 +149,18 @@ fun NuclearAppRoot() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    NuclearTheme(darkTheme = settings.darkTheme) {
+    var activeAlbumPalette by remember { mutableStateOf<AlbumDynamicPalette?>(null) }
+
+    NuclearTheme(
+        darkTheme = settings.darkTheme,
+        dynamicColorMode = settings.dynamicColorMode,
+        albumPalette = activeAlbumPalette
+    ) {
         val user = currentUser
         if (user == null) {
+            LaunchedEffect(Unit) {
+                activeAlbumPalette = null
+            }
             AuthScreen(
                 onAuthSuccess = { currentUser = Firebase.auth.currentUser }
             )
@@ -148,7 +170,8 @@ fun NuclearAppRoot() {
                     currentUserId = user.uid,
                     userEmail = user.email,
                     userDisplayName = user.displayName,
-                    prefsRepository = prefsRepository
+                    prefsRepository = prefsRepository,
+                    onAlbumPaletteChanged = { activeAlbumPalette = it }
                 )
             }
         }
@@ -160,7 +183,8 @@ private fun NuclearAuthenticatedShell(
     currentUserId: String,
     userEmail: String?,
     userDisplayName: String?,
-    prefsRepository: SourcePreferencesRepository
+    prefsRepository: SourcePreferencesRepository,
+    onAlbumPaletteChanged: (AlbumDynamicPalette?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -171,22 +195,26 @@ private fun NuclearAuthenticatedShell(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val db = LibraryRepository.createConfiguredFirestore(app)
                 val libraryRepository = LibraryRepository(db)
                 val sourceApi = MusicSourceApi()
+                val localMusicRepository = LocalMusicRepository(app)
                 lateinit var vmRef: NuclearViewModel
                 val playerManager = PlayerManager(
                     context = app,
                     api = sourceApi,
                     onTrackStarted = { track ->
                         vmRef.recordHistory(track)
+                    },
+                    onSleepTimerFinished = {
+                        vmRef.onSleepTimerCompleted()
                     }
                 )
                 vmRef = NuclearViewModel(
                     libraryRepository = libraryRepository,
                     sourceApi = sourceApi,
                     prefsRepository = prefsRepository,
+                    localMusicRepository = localMusicRepository,
                     playerManager = playerManager,
                     currentUserId = currentUserId
                 )
@@ -198,6 +226,26 @@ private fun NuclearAuthenticatedShell(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onLocalAudioPermissionResult(granted)
+    }
+
+    val localFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.addLocalFolder(treeUri.toString())
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -214,19 +262,39 @@ private fun NuclearAuthenticatedShell(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val localMusicState by viewModel.localMusicState.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val audioFocusState by viewModel.audioFocusState.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
+    val visualizerFrame by viewModel.visualizerFrame.collectAsStateWithLifecycle()
+    val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
     val favoritesState by viewModel.favoritesState.collectAsStateWithLifecycle()
     val favoriteKeys by viewModel.favoriteKeys.collectAsStateWithLifecycle()
     val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
+    val playlistSyncStatus by viewModel.playlistSyncStatus.collectAsStateWithLifecycle()
     val historyState by viewModel.historyState.collectAsStateWithLifecycle()
     val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
     val podcastEpisodesState by viewModel.podcastEpisodesState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
+    val triggerLocalScan: () -> Unit = {
+        val perm = viewModel.requiredAudioPermission()
+        val granted = ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.rescanLocalMusic(showFeedback = true)
+        } else {
+            audioPermissionLauncher.launch(perm)
+        }
+    }
+
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    var showEqualizerSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showAudioFocusSheet by remember { mutableStateOf(false) }
     var pendingPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var editingPlaylist by remember { mutableStateOf<UserPlaylistDoc?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -240,6 +308,22 @@ private fun NuclearAuthenticatedShell(
         val err = playbackState.errorMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(err)
         viewModel.clearPlaybackError()
+    }
+
+    LaunchedEffect(playbackState.currentTrack) {
+        if (playbackState.currentTrack == null) {
+            showNowPlaying = false
+        }
+    }
+
+    val currentArtworkUrl = playbackState.currentTrack?.artworkUrl.orEmpty()
+    LaunchedEffect(currentArtworkUrl, settings.dynamicColorMode) {
+        if (settings.dynamicColorMode != DynamicColorMode.ALBUM_ART || currentArtworkUrl.isBlank()) {
+            onAlbumPaletteChanged(null)
+        } else {
+            val extracted = AlbumColorExtractor.extractFromUrl(context, currentArtworkUrl)
+            onAlbumPaletteChanged(extracted)
+        }
     }
 
     val navController = rememberNavController()
@@ -292,6 +376,13 @@ private fun NuclearAuthenticatedShell(
     val playlistsList = (playlistsState as? UiState.Success)?.data.orEmpty()
     val selectedPlaylist = playlistsList.firstOrNull { it.id == selectedPlaylistId }
 
+    LaunchedEffect(playlistsState, selectedPlaylistId) {
+        if (playlistsState is UiState.Success && selectedPlaylistId != null && selectedPlaylist == null) {
+            selectedPlaylistId = null
+            viewModel.openPlaylist(null)
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -302,9 +393,7 @@ private fun NuclearAuthenticatedShell(
             bottomBar = {
                 if (!useRail) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         if (playbackState.currentTrack != null) {
                             MiniPlayerBar(
@@ -315,33 +404,54 @@ private fun NuclearAuthenticatedShell(
                                 onSkipNext = viewModel::skipNext,
                                 onToggleFavorite = {
                                     playbackState.currentTrack?.let(viewModel::toggleFavorite)
-                                }
+                                },
+                                onSkipPrevious = viewModel::skipPrevious,
+                                onDismissPlayback = viewModel::dismissPlayback,
+                                sleepTimerState = sleepTimerState
                             )
                         }
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            windowInsets = WindowInsets(0, 0, 0, 0)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            tonalElevation = 3.dp,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            tabs.forEach { tab ->
-                                val selected = currentDestination?.hasRoute(tab.route::class) == true
-                                val label = stringResource(tab.labelRes)
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateToTab(tab.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = label
-                                        )
-                                    },
-                                    label = { Text(label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    ),
-                                    modifier = Modifier.testTag(tab.testTag)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                            ) {
+                                BottomNavMiniWaveStrip(
+                                    playbackState = playbackState,
+                                    visualizerFrame = visualizerFrame,
+                                    onClick = { showNowPlaying = true }
                                 )
+                                NavigationBar(
+                                    containerColor = Color.Transparent,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = WindowInsets(0, 0, 0, 0)
+                                ) {
+                                    tabs.forEach { tab ->
+                                        val selected = currentDestination?.hasRoute(tab.route::class) == true
+                                        val label = stringResource(tab.labelRes)
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateToTab(tab.route) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = label
+                                                )
+                                            },
+                                            label = { Text(label) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                            ),
+                                            modifier = Modifier.testTag(tab.testTag)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -357,6 +467,17 @@ private fun NuclearAuthenticatedShell(
                 if (useRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        header = if (playbackState.currentTrack != null) {
+                            {
+                                RailMiniWaveBadge(
+                                    playbackState = playbackState,
+                                    visualizerFrame = visualizerFrame,
+                                    onClick = { showNowPlaying = true }
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier
                             .fillMaxHeight()
                             .navigationBarsPadding()
@@ -414,7 +535,8 @@ private fun NuclearAuthenticatedShell(
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onPlayNext = viewModel::playNext,
                                     onAddToQueue = viewModel::addToQueue,
-                                    onAddToPlaylist = { pendingPlaylistTrack = it }
+                                    onAddToPlaylist = { pendingPlaylistTrack = it },
+                                    onStartEndlessRadio = viewModel::startEndlessRadio
                                 )
                             }
                             composable<SearchRoute> {
@@ -431,7 +553,8 @@ private fun NuclearAuthenticatedShell(
                                     onPlayNext = viewModel::playNext,
                                     onAddToQueue = viewModel::addToQueue,
                                     onAddToPlaylist = { pendingPlaylistTrack = it },
-                                    onBrowsePodcastShow = viewModel::openPodcastShow
+                                    onBrowsePodcastShow = viewModel::openPodcastShow,
+                                    onStartEndlessRadio = viewModel::startEndlessRadio
                                 )
                             }
                             composable<LibraryRoute> {
@@ -439,6 +562,8 @@ private fun NuclearAuthenticatedShell(
                                     favoritesState = favoritesState,
                                     playlistsState = playlistsState,
                                     historyState = historyState,
+                                    localMusicState = localMusicState,
+                                    playlistSyncStatus = playlistSyncStatus,
                                     selectedPlaylist = selectedPlaylist,
                                     selectedPlaylistTracks = selectedPlaylistTracks,
                                     playbackState = playbackState,
@@ -448,11 +573,18 @@ private fun NuclearAuthenticatedShell(
                                         viewModel.openPlaylist(id)
                                     },
                                     onCreatePlaylistClicked = { showCreatePlaylistDialog = true },
+                                    onEditPlaylist = { editingPlaylist = it },
                                     onDeletePlaylist = { id ->
                                         if (selectedPlaylistId == id) selectedPlaylistId = null
                                         viewModel.deletePlaylist(id)
                                     },
                                     onRemovePlaylistTrack = viewModel::removeTrackFromPlaylist,
+                                    onMovePlaylistTrack = viewModel::movePlaylistTrack,
+                                    onSyncPlaylistsNow = viewModel::syncPlaylistsNow,
+                                    onScanLocalDevice = triggerLocalScan,
+                                    onPickLocalFolder = { localFolderLauncher.launch(null) },
+                                    onRemoveLocalFolder = viewModel::removeLocalFolder,
+                                    onSelectLocalFormatFilter = viewModel::selectLocalFormatFilter,
                                     onPlayTrack = viewModel::playTrack,
                                     onPlayQueueShuffled = { list ->
                                         if (list.isNotEmpty()) {
@@ -462,16 +594,27 @@ private fun NuclearAuthenticatedShell(
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onPlayNext = viewModel::playNext,
                                     onAddToQueue = viewModel::addToQueue,
-                                    onAddToPlaylist = { pendingPlaylistTrack = it }
+                                    onAddToPlaylist = { pendingPlaylistTrack = it },
+                                    onStartEndlessRadio = viewModel::startEndlessRadio
                                 )
                             }
                             composable<SourcesRoute> {
                                 SourcesScreen(
                                     settings = settings,
+                                    equalizerState = equalizerState,
+                                    sleepTimerState = sleepTimerState,
+                                    localMusicState = localMusicState,
+                                    audioFocusState = audioFocusState,
                                     userEmail = userEmail,
                                     userDisplayName = userDisplayName,
                                     onToggleSource = viewModel::toggleSource,
                                     onToggleDarkTheme = viewModel::setDarkTheme,
+                                    onSelectDynamicColorMode = viewModel::setDynamicColorMode,
+                                    onToggleEndlessRadio = viewModel::setEndlessRadioEnabled,
+                                    onOpenEqualizer = { showEqualizerSheet = true },
+                                    onOpenSleepTimer = { showSleepTimerSheet = true },
+                                    onOpenAudioFocus = { showAudioFocusSheet = true },
+                                    onScanLocalMusic = triggerLocalScan,
                                     onSignOut = {
                                         signOutUser(
                                             credentialManager = credentialManager,
@@ -493,7 +636,10 @@ private fun NuclearAuthenticatedShell(
                                 onSkipNext = viewModel::skipNext,
                                 onToggleFavorite = {
                                     playbackState.currentTrack?.let(viewModel::toggleFavorite)
-                                }
+                                },
+                                onSkipPrevious = viewModel::skipPrevious,
+                                onDismissPlayback = viewModel::dismissPlayback,
+                                sleepTimerState = sleepTimerState
                             )
                         }
                     }
@@ -505,8 +651,12 @@ private fun NuclearAuthenticatedShell(
     if (showNowPlaying && playbackState.currentTrack != null) {
         NowPlayingSheet(
             playbackState = playbackState,
+            equalizerState = equalizerState,
+            sleepTimerState = sleepTimerState,
             isFavorite = playbackState.currentTrack?.trackKey in favoriteKeys,
             onDismiss = { showNowPlaying = false },
+            onOpenEqualizer = { showEqualizerSheet = true },
+            onOpenSleepTimer = { showSleepTimerSheet = true },
             onTogglePlayPause = viewModel::togglePlayPause,
             onSkipNext = viewModel::skipNext,
             onSkipPrevious = viewModel::skipPrevious,
@@ -516,7 +666,50 @@ private fun NuclearAuthenticatedShell(
             onToggleFavorite = viewModel::toggleFavorite,
             onAddToPlaylist = { pendingPlaylistTrack = it },
             onJumpToQueueIndex = viewModel::jumpToQueueIndex,
-            onRemoveFromQueue = viewModel::removeFromQueue
+            onRemoveFromQueue = viewModel::removeFromQueue,
+            onToggleEndlessRadio = viewModel::setEndlessRadioEnabled,
+            onRefreshEndlessRadio = viewModel::refreshEndlessRadio,
+            visualizerFrame = visualizerFrame,
+            audioFocusSettings = settings.audioFocus,
+            audioFocusState = audioFocusState,
+            onOpenAudioFocus = { showAudioFocusSheet = true }
+        )
+    }
+
+    if (showEqualizerSheet) {
+        EqualizerSheet(
+            equalizerState = equalizerState,
+            onDismiss = { showEqualizerSheet = false },
+            onToggleEnabled = viewModel::setEqualizerEnabled,
+            onSelectPreset = viewModel::selectEqualizerPreset,
+            onBandGainChange = viewModel::updateEqualizerBandGain,
+            onReset = viewModel::resetEqualizer
+        )
+    }
+
+    if (showSleepTimerSheet) {
+        SleepTimerSheet(
+            sleepTimerState = sleepTimerState,
+            onDismiss = { showSleepTimerSheet = false },
+            onSelectMinutes = { minutes ->
+                viewModel.startSleepTimer(minutes)
+            },
+            onExtendMinutes = { extra ->
+                viewModel.extendSleepTimer(extra)
+            },
+            onCancelTimer = {
+                viewModel.cancelSleepTimer()
+            }
+        )
+    }
+
+    if (showAudioFocusSheet) {
+        AudioFocusSheet(
+            settings = settings.audioFocus,
+            activeState = audioFocusState,
+            onDismiss = { showAudioFocusSheet = false },
+            onUpdateSettings = viewModel::updateAudioFocusSettings,
+            onPreviewDuckVolume = viewModel::previewDuckVolume
         )
     }
 
@@ -532,7 +725,8 @@ private fun NuclearAuthenticatedShell(
             onToggleFavorite = viewModel::toggleFavorite,
             onPlayNext = viewModel::playNext,
             onAddToQueue = viewModel::addToQueue,
-            onAddToPlaylist = { pendingPlaylistTrack = it }
+            onAddToPlaylist = { pendingPlaylistTrack = it },
+            onStartEndlessRadio = viewModel::startEndlessRadio
         )
     }
 
@@ -559,6 +753,18 @@ private fun NuclearAuthenticatedShell(
                 showCreatePlaylistDialog = false
             },
             onDismiss = { showCreatePlaylistDialog = false }
+        )
+    }
+
+    val playlistToEdit = editingPlaylist
+    if (playlistToEdit != null) {
+        EditPlaylistDialog(
+            playlist = playlistToEdit,
+            onConfirm = { name, desc ->
+                viewModel.renamePlaylist(playlistToEdit.id, name, desc)
+                editingPlaylist = null
+            },
+            onDismiss = { editingPlaylist = null }
         )
     }
 }

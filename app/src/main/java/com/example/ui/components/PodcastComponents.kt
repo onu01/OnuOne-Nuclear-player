@@ -131,7 +131,8 @@ fun PodcastEpisodesSheet(
     onToggleFavorite: (Track) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit
+    onAddToPlaylist: (Track) -> Unit,
+    onStartEndlessRadio: (Track) -> Unit = {}
 ) {
     val show = state.show ?: return
 
@@ -241,7 +242,8 @@ fun PodcastEpisodesSheet(
                                 onToggleFavorite = { onToggleFavorite(episode) },
                                 onPlayNext = { onPlayNext(episode) },
                                 onAddToQueue = { onAddToQueue(episode) },
-                                onAddToPlaylist = { onAddToPlaylist(episode) }
+                                onAddToPlaylist = { onAddToPlaylist(episode) },
+                                onStartEndlessRadio = { onStartEndlessRadio(episode) }
                             )
                         }
                     }

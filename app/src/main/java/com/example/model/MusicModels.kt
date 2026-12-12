@@ -60,6 +60,12 @@ enum class MusicSource(
         displayName = "Podcasts",
         tagline = "Popular Bangladeshi, Indian & global podcasts via RSS",
         streamBadge = "Podcast"
+    ),
+    LOCAL(
+        id = "LOCAL",
+        displayName = "Local Files",
+        tagline = "On-device MP3 & FLAC audio files indexed from storage",
+        streamBadge = "MP3 / FLAC"
     );
 
     fun isConfigured(): Boolean = when (this) {

@@ -75,6 +75,7 @@ fun SearchScreen(
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onBrowsePodcastShow: ((Track) -> Unit)? = null,
+    onStartEndlessRadio: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -269,6 +270,7 @@ fun SearchScreen(
                             onPlayNext = { onPlayNext(track) },
                             onAddToQueue = { onAddToQueue(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
+                            onStartEndlessRadio = { onStartEndlessRadio(track) },
                             onBrowseEpisodes = if (track.source == MusicSource.PODCAST && onBrowsePodcastShow != null) {
                                 { onBrowsePodcastShow(track) }
                             } else {
