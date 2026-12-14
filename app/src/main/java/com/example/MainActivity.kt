@@ -88,7 +88,6 @@ import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.AddToPlaylistSheet
-import com.example.ui.components.AudioFocusSheet
 import com.example.ui.components.BottomNavMiniWaveStrip
 import com.example.ui.components.CreatePlaylistDialog
 import com.example.ui.components.EditPlaylistDialog
@@ -96,7 +95,6 @@ import com.example.ui.components.EqualizerSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.PodcastEpisodesSheet
 import com.example.ui.components.RailMiniWaveBadge
-import com.example.ui.components.ReplayGainSheet
 import com.example.ui.components.SleepTimerSheet
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.LibraryScreen
@@ -207,8 +205,8 @@ private fun NuclearAuthenticatedShell(
                     onTrackStarted = { track ->
                         vmRef.recordHistory(track)
                     },
-                    onSleepTimerFinished = { mode ->
-                        vmRef.onSleepTimerCompleted(mode)
+                    onSleepTimerFinished = {
+                        vmRef.onSleepTimerCompleted()
                     }
                 )
                 vmRef = NuclearViewModel(
@@ -265,8 +263,6 @@ private fun NuclearAuthenticatedShell(
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val localMusicState by viewModel.localMusicState.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
-    val audioFocusState by viewModel.audioFocusState.collectAsStateWithLifecycle()
-    val replayGainState by viewModel.replayGainState.collectAsStateWithLifecycle()
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val visualizerFrame by viewModel.visualizerFrame.collectAsStateWithLifecycle()
     val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
@@ -293,8 +289,6 @@ private fun NuclearAuthenticatedShell(
     var showNowPlaying by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
-    var showAudioFocusSheet by remember { mutableStateOf(false) }
-    var showReplayGainSheet by remember { mutableStateOf(false) }
     var pendingPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<UserPlaylistDoc?>(null) }
@@ -607,8 +601,6 @@ private fun NuclearAuthenticatedShell(
                                     equalizerState = equalizerState,
                                     sleepTimerState = sleepTimerState,
                                     localMusicState = localMusicState,
-                                    audioFocusState = audioFocusState,
-                                    replayGainState = replayGainState,
                                     userEmail = userEmail,
                                     userDisplayName = userDisplayName,
                                     onToggleSource = viewModel::toggleSource,
@@ -617,8 +609,6 @@ private fun NuclearAuthenticatedShell(
                                     onToggleEndlessRadio = viewModel::setEndlessRadioEnabled,
                                     onOpenEqualizer = { showEqualizerSheet = true },
                                     onOpenSleepTimer = { showSleepTimerSheet = true },
-                                    onOpenAudioFocus = { showAudioFocusSheet = true },
-                                    onOpenReplayGain = { showReplayGainSheet = true },
                                     onScanLocalMusic = triggerLocalScan,
                                     onSignOut = {
                                         signOutUser(
@@ -674,13 +664,7 @@ private fun NuclearAuthenticatedShell(
             onRemoveFromQueue = viewModel::removeFromQueue,
             onToggleEndlessRadio = viewModel::setEndlessRadioEnabled,
             onRefreshEndlessRadio = viewModel::refreshEndlessRadio,
-            visualizerFrame = visualizerFrame,
-            audioFocusSettings = settings.audioFocus,
-            audioFocusState = audioFocusState,
-            onOpenAudioFocus = { showAudioFocusSheet = true },
-            replayGainSettings = settings.replayGain,
-            replayGainState = replayGainState,
-            onOpenReplayGain = { showReplayGainSheet = true }
+            visualizerFrame = visualizerFrame
         )
     }
 
@@ -698,18 +682,9 @@ private fun NuclearAuthenticatedShell(
     if (showSleepTimerSheet) {
         SleepTimerSheet(
             sleepTimerState = sleepTimerState,
-            currentTrack = playbackState.currentTrack,
-            trackPositionMs = playbackState.positionMs,
-            trackDurationMs = playbackState.durationMs,
             onDismiss = { showSleepTimerSheet = false },
             onSelectMinutes = { minutes ->
                 viewModel.startSleepTimer(minutes)
-            },
-            onSelectEndOfTrack = {
-                viewModel.startEndOfTrackSleepTimer()
-            },
-            onToggleFadeOut = { enabled ->
-                viewModel.setSleepFadeOutEnabled(enabled)
             },
             onExtendMinutes = { extra ->
                 viewModel.extendSleepTimer(extra)
@@ -717,27 +692,6 @@ private fun NuclearAuthenticatedShell(
             onCancelTimer = {
                 viewModel.cancelSleepTimer()
             }
-        )
-    }
-
-    if (showAudioFocusSheet) {
-        AudioFocusSheet(
-            settings = settings.audioFocus,
-            activeState = audioFocusState,
-            onDismiss = { showAudioFocusSheet = false },
-            onUpdateSettings = viewModel::updateAudioFocusSettings,
-            onPreviewDuckVolume = viewModel::previewDuckVolume
-        )
-    }
-
-    if (showReplayGainSheet) {
-        ReplayGainSheet(
-            settings = settings.replayGain,
-            activeState = replayGainState,
-            onDismiss = { showReplayGainSheet = false },
-            onUpdateSettings = viewModel::updateReplayGainSettings,
-            onResetDefaults = viewModel::resetReplayGainDefaults,
-            onClearLearnedCache = viewModel::clearLearnedReplayGainCache
         )
     }
 

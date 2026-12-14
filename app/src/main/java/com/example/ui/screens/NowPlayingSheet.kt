@@ -32,9 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -85,17 +83,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.example.R
-import com.example.model.AudioFocusActiveState
-import com.example.model.AudioFocusSettings
 import com.example.model.EqualizerUiState
-import com.example.model.PhoneCallFocusBehavior
-import com.example.model.ReplayGainActiveState
-import com.example.model.ReplayGainSettings
 import com.example.model.SleepTimerState
 import com.example.model.Track
 import com.example.model.VisualizerFrame
 import com.example.model.VisualizerMode
-import com.example.model.formatSleepBadgeLabel
+import com.example.model.formatSleepCountdown
 import com.example.player.PlaybackUiState
 import com.example.ui.components.CompactVisualizerStrip
 import com.example.ui.components.EmptyStateCard
@@ -104,7 +97,6 @@ import com.example.ui.components.SourceBadge
 import com.example.ui.components.StudioVisualizerStage
 import com.example.ui.components.SyncedLyricsView
 import com.example.ui.components.TrackArtwork
-import com.example.ui.components.formatSignedDb
 import com.example.ui.components.formatTimeMs
 import com.example.ui.theme.MonoLabelStyle
 
@@ -130,13 +122,7 @@ fun NowPlayingSheet(
     onRemoveFromQueue: (Int) -> Unit,
     onToggleEndlessRadio: (Boolean) -> Unit = {},
     onRefreshEndlessRadio: () -> Unit = {},
-    visualizerFrame: VisualizerFrame = VisualizerFrame(),
-    audioFocusSettings: AudioFocusSettings = AudioFocusSettings(),
-    audioFocusState: AudioFocusActiveState = AudioFocusActiveState.IDLE,
-    onOpenAudioFocus: () -> Unit = {},
-    replayGainSettings: ReplayGainSettings = ReplayGainSettings(),
-    replayGainState: ReplayGainActiveState = ReplayGainActiveState(),
-    onOpenReplayGain: () -> Unit = {}
+    visualizerFrame: VisualizerFrame = VisualizerFrame()
 ) {
     val track = playbackState.currentTrack ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -252,13 +238,7 @@ fun NowPlayingSheet(
                     onToggleShuffle = onToggleShuffle,
                     onCycleRepeat = onCycleRepeat,
                     onToggleFavorite = { onToggleFavorite(track) },
-                    onToggleEndlessRadio = { onToggleEndlessRadio(!playbackState.endlessRadioEnabled) },
-                    audioFocusSettings = audioFocusSettings,
-                    audioFocusState = audioFocusState,
-                    onOpenAudioFocus = onOpenAudioFocus,
-                    replayGainSettings = replayGainSettings,
-                    replayGainState = replayGainState,
-                    onOpenReplayGain = onOpenReplayGain
+                    onToggleEndlessRadio = { onToggleEndlessRadio(!playbackState.endlessRadioEnabled) }
                 )
                 1 -> LyricsSection(
                     playbackState = playbackState,
@@ -294,13 +274,7 @@ private fun PlayerControlsSection(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onToggleEndlessRadio: () -> Unit,
-    audioFocusSettings: AudioFocusSettings = AudioFocusSettings(),
-    audioFocusState: AudioFocusActiveState = AudioFocusActiveState.IDLE,
-    onOpenAudioFocus: () -> Unit = {},
-    replayGainSettings: ReplayGainSettings = ReplayGainSettings(),
-    replayGainState: ReplayGainActiveState = ReplayGainActiveState(),
-    onOpenReplayGain: () -> Unit = {}
+    onToggleEndlessRadio: () -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -501,11 +475,11 @@ private fun PlayerControlsSection(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = formatSleepBadgeLabel(
-                            state = sleepTimerState,
-                            trackPositionMs = playbackState.positionMs,
-                            trackDurationMs = playbackState.durationMs
-                        ),
+                        text = if (sleepTimerState.isActive) {
+                            formatSleepCountdown(sleepTimerState.remainingMs)
+                        } else {
+                            "Sleep"
+                        },
                         style = MonoLabelStyle,
                         color = if (sleepTimerState.isActive) {
                             MaterialTheme.colorScheme.secondary
@@ -550,103 +524,6 @@ private fun PlayerControlsSection(
                         },
                         style = MonoLabelStyle,
                         color = if (equalizerState.enabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-            val focusHighlight = audioFocusState.isDucked ||
-                audioFocusState == AudioFocusActiveState.PAUSED_CALL ||
-                (audioFocusSettings.respectAudioFocus &&
-                    audioFocusSettings.phoneCallBehavior == PhoneCallFocusBehavior.DUCK_VOLUME)
-            Surface(
-                color = if (audioFocusState.isDucked) {
-                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
-                } else if (focusHighlight) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenAudioFocus)
-                    .testTag("now_playing_audio_focus_chip")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Call,
-                        contentDescription = null,
-                        tint = if (audioFocusState.isDucked) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else if (focusHighlight) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = when {
-                            !audioFocusSettings.respectAudioFocus -> "Focus: Off"
-                            audioFocusState.isDucked -> "Ducked ${audioFocusSettings.duckVolumePercent}%"
-                            audioFocusState == AudioFocusActiveState.PAUSED_CALL -> "Paused (Call)"
-                            audioFocusSettings.phoneCallBehavior == PhoneCallFocusBehavior.DUCK_VOLUME ->
-                                "Call: Duck ${audioFocusSettings.duckVolumePercent}%"
-                            else -> "Call: ${audioFocusSettings.phoneCallBehavior.label}"
-                        },
-                        style = MonoLabelStyle,
-                        color = if (audioFocusState.isDucked) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else if (focusHighlight) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-            Surface(
-                color = if (replayGainSettings.enabled) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenReplayGain)
-                    .testTag("now_playing_replay_gain_chip")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Equalizer,
-                        contentDescription = null,
-                        tint = if (replayGainSettings.enabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (replayGainSettings.enabled) {
-                            "RG: ${formatSignedDb(replayGainState.appliedGainDb)}"
-                        } else {
-                            "RG: Off"
-                        },
-                        style = MonoLabelStyle,
-                        color = if (replayGainSettings.enabled) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant

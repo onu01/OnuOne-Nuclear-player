@@ -9,31 +9,22 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.example.data.source.MusicSourceApi
-import com.example.data.source.YouTubeStreamParser
-import com.example.model.AudioFocusActiveState
-import com.example.model.AudioFocusSettings
 import com.example.model.AudioVisualizerBus
 import com.example.model.EqualizerConfig
 import com.example.model.EqualizerHardwareInfo
 import com.example.model.LyricsResult
 import com.example.model.MusicSource
-import com.example.model.ReplayGainActiveState
-import com.example.model.ReplayGainSettings
 import com.example.model.SleepTimerCalculator
-import com.example.model.SleepTimerMode
 import com.example.model.SleepTimerState
 import com.example.model.Track
 import com.example.model.VisualizerFrame
-import com.example.player.AudioFocusSessionContract.toBundle
 import com.example.player.EqualizerSessionContract.toBundle
-import com.example.player.ReplayGainSessionContract.toBundle
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +61,7 @@ class PlayerManager(
     context: Context,
     private val api: MusicSourceApi,
     private val onTrackStarted: (Track) -> Unit = {},
-    private val onSleepTimerFinished: (SleepTimerMode) -> Unit = {}
+    private val onSleepTimerFinished: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -81,18 +72,13 @@ class PlayerManager(
     private var lyricsJob: Job? = null
     private var sleepTimerTickJob: Job? = null
     private var endlessRadioJob: Job? = null
-    private var resolvePlayJob: Job? = null
     private var pendingAction: ((MediaController) -> Unit)? = null
     private var pendingEqualizerConfig: EqualizerConfig? = null
-    private var pendingSleepTimerCommand: Pair<String, Bundle>? = null
-    private var pendingSleepFadeOut: Boolean? = null
-    private var pendingAudioFocusSettings: AudioFocusSettings? = null
-    private var pendingReplayGainSettings: ReplayGainSettings? = null
+    private var pendingSleepTimerCommand: Pair<String, Int>? = null
     private var lastLyricsTrackKey: String? = null
     private var lastSleepFinishedSeq: Long = 0L
     private var enabledSources: Set<MusicSource> = MusicSource.entries.toSet()
     private val recentlyPlayedKeys = ArrayDeque<String>()
-    private val retriedTrackKeys = HashSet<String>()
     private var lastReplenishSeedKey: String? = null
     private var playPendingAfterReplenish: Boolean = false
 
@@ -105,17 +91,14 @@ class PlayerManager(
     private val _sleepTimerState = MutableStateFlow(SleepTimerState())
     val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
 
-    private val _audioFocusState = MutableStateFlow(AudioFocusActiveState.IDLE)
-    val audioFocusState: StateFlow<AudioFocusActiveState> = _audioFocusState.asStateFlow()
-
-    private val _replayGainState = MutableStateFlow(ReplayGainActiveState())
-    val replayGainState: StateFlow<ReplayGainActiveState> = _replayGainState.asStateFlow()
-
     val visualizerFrame: StateFlow<VisualizerFrame> = AudioVisualizerBus.frames
 
     private val controllerListener = object : MediaController.Listener {
         override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
-            applySessionExtras(extras, notifySleepFinish = true)
+            EqualizerSessionContract.hardwareInfoFromBundle(extras)?.let { info ->
+                _equalizerHardware.value = info
+            }
+            applySleepTimerExtras(extras, notifyOnFinish = true)
         }
     }
 
@@ -134,29 +117,18 @@ class PlayerManager(
                     positionMs = ctrl?.currentPosition?.coerceAtLeast(0L) ?: it.positionMs
                 )
             }
-            if (playbackState == Player.STATE_ENDED) {
-                if (_sleepTimerState.value.isEndOfTrack) {
-                    ctrl?.playWhenReady = false
-                    ctrl?.pause()
-                    val (done, finished) = SleepTimerCalculator.completeEndOfTrack(_sleepTimerState.value)
-                    if (finished) {
-                        _sleepTimerState.value = done
-                    }
-                    return
-                }
-                if (_state.value.repeatMode == Player.REPEAT_MODE_OFF) {
-                    val snapshot = _state.value
-                    if (snapshot.currentIndex in 0 until snapshot.queue.lastIndex) {
-                        skipNext()
-                    } else if (snapshot.endlessRadioEnabled) {
-                        val seed = snapshot.currentTrack
-                        if (seed != null && !seed.liveStream) {
-                            maybeReplenishEndlessRadio(
-                                seed = seed,
-                                force = true,
-                                autoPlayWhenReady = true
-                            )
-                        }
+            if (playbackState == Player.STATE_ENDED && _state.value.repeatMode == Player.REPEAT_MODE_OFF) {
+                val snapshot = _state.value
+                if (snapshot.currentIndex in 0 until snapshot.queue.lastIndex) {
+                    skipNext()
+                } else if (snapshot.endlessRadioEnabled) {
+                    val seed = snapshot.currentTrack
+                    if (seed != null && !seed.liveStream) {
+                        maybeReplenishEndlessRadio(
+                            seed = seed,
+                            force = true,
+                            autoPlayWhenReady = true
+                        )
                     }
                 }
             }
@@ -164,31 +136,6 @@ class PlayerManager(
 
         override fun onPlayerError(error: PlaybackException) {
             Log.w(TAG, "Playback error: ${error.errorCodeName}", error)
-            val snapshot = _state.value
-            val current = snapshot.currentTrack
-            val idx = snapshot.currentIndex
-            if (current != null &&
-                current.source == MusicSource.YOUTUBE_MUSIC &&
-                current.sourceTrackId.isNotBlank() &&
-                idx in snapshot.queue.indices &&
-                retriedTrackKeys.add(current.trackKey)
-            ) {
-                val resetTrack = current.copy(
-                    streamUrl = "${MusicSourceApi.YTM_META_SCHEME}${current.sourceTrackId}"
-                )
-                val updatedQueue = snapshot.queue.toMutableList()
-                updatedQueue[idx] = resetTrack
-                _state.update {
-                    it.copy(
-                        queue = updatedQueue,
-                        currentTrack = resetTrack,
-                        isBuffering = true,
-                        errorMessage = null
-                    )
-                }
-                playIndexInternal(idx, preserveRetryState = true)
-                return
-            }
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -218,26 +165,17 @@ class PlayerManager(
                     val controller = future.get()
                     mediaController = controller
                     controller.addListener(playerListener)
-                    applySessionExtras(controller.sessionExtras, notifySleepFinish = false)
+                    EqualizerSessionContract.hardwareInfoFromBundle(controller.sessionExtras)?.let { info ->
+                        _equalizerHardware.value = info
+                    }
+                    applySleepTimerExtras(controller.sessionExtras, notifyOnFinish = false)
                     pendingEqualizerConfig?.let { config ->
                         pendingEqualizerConfig = null
                         sendEqualizerCommand(controller, config)
                     } ?: requestEqualizerInfo(controller)
-                    pendingSleepTimerCommand?.let { (action, args) ->
+                    pendingSleepTimerCommand?.let { (action, minutes) ->
                         pendingSleepTimerCommand = null
-                        sendSleepTimerCommand(controller, action, args)
-                    }
-                    pendingSleepFadeOut?.let { fadeEnabled ->
-                        pendingSleepFadeOut = null
-                        sendSleepFadeOutCommand(controller, fadeEnabled)
-                    }
-                    pendingAudioFocusSettings?.let { focus ->
-                        pendingAudioFocusSettings = null
-                        sendAudioFocusCommand(controller, focus)
-                    }
-                    pendingReplayGainSettings?.let { rg ->
-                        pendingReplayGainSettings = null
-                        sendReplayGainCommand(controller, rg)
+                        sendSleepTimerCommand(controller, action, minutes)
                     }
                     pendingAction?.invoke(controller)
                     pendingAction = null
@@ -249,20 +187,6 @@ class PlayerManager(
         )
     }
 
-    private fun applySessionExtras(bundle: Bundle?, notifySleepFinish: Boolean) {
-        if (bundle == null) return
-        EqualizerSessionContract.hardwareInfoFromBundle(bundle)?.let { info ->
-            _equalizerHardware.value = info
-        }
-        applySleepTimerExtras(bundle, notifyOnFinish = notifySleepFinish)
-        AudioFocusSessionContract.activeStateFromBundle(bundle)?.let { state ->
-            _audioFocusState.value = state
-        }
-        ReplayGainSessionContract.activeStateFromBundle(bundle)?.let { rg ->
-            _replayGainState.value = rg
-        }
-    }
-
     fun applyEqualizerConfig(config: EqualizerConfig) {
         val ctrl = mediaController
         if (ctrl != null) {
@@ -272,113 +196,15 @@ class PlayerManager(
         }
     }
 
-    fun applyAudioFocusSettings(settings: AudioFocusSettings) {
-        val ctrl = mediaController
-        if (ctrl != null) {
-            sendAudioFocusCommand(ctrl, settings)
-        } else {
-            pendingAudioFocusSettings = settings
-        }
-    }
-
-    fun previewDuckVolume() {
-        val ctrl = mediaController ?: return
-        val cmd = SessionCommand(AudioFocusSessionContract.CMD_PREVIEW_DUCK_VOLUME, Bundle.EMPTY)
-        val resultFuture = ctrl.sendCustomCommand(cmd, Bundle.EMPTY)
-        resultFuture.addListener(
-            {
-                runCatching {
-                    applySessionExtras(resultFuture.get().extras, notifySleepFinish = false)
-                }
-            },
-            ContextCompat.getMainExecutor(appContext)
-        )
-    }
-
-    fun applyReplayGainSettings(settings: ReplayGainSettings) {
-        val ctrl = mediaController
-        if (ctrl != null) {
-            sendReplayGainCommand(ctrl, settings)
-        } else {
-            pendingReplayGainSettings = settings
-        }
-    }
-
-    fun clearLearnedReplayGainCache() {
-        val ctrl = mediaController ?: return
-        val cmd = SessionCommand(ReplayGainSessionContract.CMD_CLEAR_REPLAY_GAIN_CACHE, Bundle.EMPTY)
-        val resultFuture = ctrl.sendCustomCommand(cmd, Bundle.EMPTY)
-        resultFuture.addListener(
-            {
-                runCatching {
-                    applySessionExtras(resultFuture.get().extras, notifySleepFinish = false)
-                }
-            },
-            ContextCompat.getMainExecutor(appContext)
-        )
-    }
-
-    private fun sendAudioFocusCommand(controller: MediaController, settings: AudioFocusSettings) {
-        val cmd = SessionCommand(AudioFocusSessionContract.CMD_APPLY_AUDIO_FOCUS, Bundle.EMPTY)
-        val resultFuture = controller.sendCustomCommand(cmd, settings.toBundle())
-        resultFuture.addListener(
-            {
-                runCatching {
-                    applySessionExtras(resultFuture.get().extras, notifySleepFinish = false)
-                }
-            },
-            ContextCompat.getMainExecutor(appContext)
-        )
-    }
-
-    private fun sendReplayGainCommand(controller: MediaController, settings: ReplayGainSettings) {
-        val cmd = SessionCommand(ReplayGainSessionContract.CMD_APPLY_REPLAY_GAIN, Bundle.EMPTY)
-        val resultFuture = controller.sendCustomCommand(cmd, settings.toBundle())
-        resultFuture.addListener(
-            {
-                runCatching {
-                    applySessionExtras(resultFuture.get().extras, notifySleepFinish = false)
-                }
-            },
-            ContextCompat.getMainExecutor(appContext)
-        )
-    }
-
     fun startSleepTimer(minutes: Int) {
         val now = SystemClock.elapsedRealtime()
-        _sleepTimerState.value = SleepTimerCalculator.start(
-            minutes = minutes,
-            nowElapsedMs = now,
-            fadeOutEnabled = _sleepTimerState.value.fadeOutEnabled
-        )
+        _sleepTimerState.value = SleepTimerCalculator.start(minutes, now)
         startSleepTimerTickLoop()
-        val args = Bundle().apply { putInt(SleepTimerSessionContract.ARG_MINUTES, minutes) }
         val ctrl = mediaController
         if (ctrl != null) {
-            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_SET_SLEEP_TIMER, args)
+            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_SET_SLEEP_TIMER, minutes)
         } else {
-            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_SET_SLEEP_TIMER to args
-        }
-    }
-
-    fun startEndOfTrackSleepTimer() {
-        sleepTimerTickJob?.cancel()
-        sleepTimerTickJob = null
-        val track = _state.value.currentTrack
-        _sleepTimerState.value = SleepTimerCalculator.startEndOfTrack(
-            trackKey = track?.trackKey,
-            trackTitle = track?.title,
-            fadeOutEnabled = _sleepTimerState.value.fadeOutEnabled
-        )
-        val args = Bundle().apply {
-            putString(SleepTimerSessionContract.ARG_TRACK_KEY, track?.trackKey.orEmpty())
-            putString(SleepTimerSessionContract.ARG_TRACK_TITLE, track?.title.orEmpty())
-        }
-        val ctrl = mediaController
-        if (ctrl != null) {
-            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_SET_END_OF_TRACK_SLEEP_TIMER, args)
-        } else {
-            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_SET_END_OF_TRACK_SLEEP_TIMER to args
+            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_SET_SLEEP_TIMER to minutes
         }
     }
 
@@ -386,41 +212,31 @@ class PlayerManager(
         val now = SystemClock.elapsedRealtime()
         _sleepTimerState.value = SleepTimerCalculator.extend(_sleepTimerState.value, extraMinutes, now)
         startSleepTimerTickLoop()
-        val args = Bundle().apply { putInt(SleepTimerSessionContract.ARG_MINUTES, extraMinutes) }
         val ctrl = mediaController
         if (ctrl != null) {
-            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_EXTEND_SLEEP_TIMER, args)
+            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_EXTEND_SLEEP_TIMER, extraMinutes)
         } else {
-            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_EXTEND_SLEEP_TIMER to args
-        }
-    }
-
-    fun setSleepFadeOutEnabled(enabled: Boolean) {
-        _sleepTimerState.value = SleepTimerCalculator.updateFadeOut(_sleepTimerState.value, enabled)
-        val ctrl = mediaController
-        if (ctrl != null) {
-            sendSleepFadeOutCommand(ctrl, enabled)
-        } else {
-            pendingSleepFadeOut = enabled
+            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_EXTEND_SLEEP_TIMER to extraMinutes
         }
     }
 
     fun cancelSleepTimer() {
         sleepTimerTickJob?.cancel()
         sleepTimerTickJob = null
-        _sleepTimerState.value = SleepTimerCalculator.cancel(
-            fadeOutEnabled = _sleepTimerState.value.fadeOutEnabled
-        )
+        _sleepTimerState.value = SleepTimerCalculator.cancel()
         val ctrl = mediaController
         if (ctrl != null) {
-            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
+            sendSleepTimerCommand(ctrl, SleepTimerSessionContract.CMD_CANCEL_SLEEP_TIMER, 0)
         } else {
-            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_CANCEL_SLEEP_TIMER to Bundle.EMPTY
+            pendingSleepTimerCommand = SleepTimerSessionContract.CMD_CANCEL_SLEEP_TIMER to 0
         }
     }
 
-    private fun sendSleepTimerCommand(controller: MediaController, action: String, args: Bundle) {
+    private fun sendSleepTimerCommand(controller: MediaController, action: String, minutes: Int) {
         val cmd = SessionCommand(action, Bundle.EMPTY)
+        val args = Bundle().apply {
+            putInt(SleepTimerSessionContract.ARG_MINUTES, minutes)
+        }
         val resultFuture = controller.sendCustomCommand(cmd, args)
         resultFuture.addListener(
             {
@@ -433,40 +249,23 @@ class PlayerManager(
         )
     }
 
-    private fun sendSleepFadeOutCommand(controller: MediaController, enabled: Boolean) {
-        val cmd = SessionCommand(SleepTimerSessionContract.CMD_SET_SLEEP_FADE_OUT, Bundle.EMPTY)
-        val args = Bundle().apply {
-            putBoolean(SleepTimerSessionContract.ARG_FADE_OUT, enabled)
-        }
-        val resultFuture = controller.sendCustomCommand(cmd, args)
-        resultFuture.addListener(
-            {
-                runCatching {
-                    val res = resultFuture.get()
-                    applySleepTimerExtras(res.extras, notifyOnFinish = false)
-                }
-            },
-            ContextCompat.getMainExecutor(appContext)
-        )
-    }
-
     private fun applySleepTimerExtras(bundle: Bundle?, notifyOnFinish: Boolean) {
         val parsed = SleepTimerSessionContract.readFromBundle(bundle) ?: return
-        val (remoteState, finishedSeq, finishedMode) = parsed
+        val (remoteState, finishedSeq) = parsed
         if (finishedSeq > lastSleepFinishedSeq) {
             lastSleepFinishedSeq = finishedSeq
             if (notifyOnFinish) {
-                onSleepTimerFinished(finishedMode)
+                onSleepTimerFinished()
             }
         }
         val now = SystemClock.elapsedRealtime()
-        val adjusted = if (remoteState.isDurationCountdown) {
+        val adjusted = if (remoteState.isActive) {
             SleepTimerCalculator.tick(remoteState, now).first
         } else {
             remoteState
         }
         _sleepTimerState.value = adjusted
-        if (adjusted.isDurationCountdown) {
+        if (adjusted.isActive) {
             startSleepTimerTickLoop()
         } else {
             sleepTimerTickJob?.cancel()
@@ -476,15 +275,15 @@ class PlayerManager(
 
     private fun startSleepTimerTickLoop() {
         sleepTimerTickJob?.cancel()
-        if (!_sleepTimerState.value.isDurationCountdown) return
+        if (!_sleepTimerState.value.isActive) return
         sleepTimerTickJob = scope.launch {
-            while (isActive && _sleepTimerState.value.isDurationCountdown) {
+            while (isActive && _sleepTimerState.value.isActive) {
                 val now = SystemClock.elapsedRealtime()
                 val (updated, finished) = SleepTimerCalculator.tick(_sleepTimerState.value, now)
                 _sleepTimerState.value = updated
                 if (finished) {
                     if (mediaController == null) {
-                        onSleepTimerFinished(SleepTimerMode.DURATION)
+                        onSleepTimerFinished()
                     }
                     break
                 }
@@ -549,8 +348,6 @@ class PlayerManager(
     }
 
     fun startEndlessRadio(seedTrack: Track) {
-        resolvePlayJob?.cancel()
-        resolvePlayJob = null
         endlessRadioJob?.cancel()
         endlessRadioJob = null
         playPendingAfterReplenish = false
@@ -609,8 +406,6 @@ class PlayerManager(
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
-        resolvePlayJob?.cancel()
-        resolvePlayJob = null
         endlessRadioJob?.cancel()
         endlessRadioJob = null
         playPendingAfterReplenish = false
@@ -634,29 +429,22 @@ class PlayerManager(
         playIndexInternal(safeIndex)
     }
 
-    private fun playIndexInternal(
-        index: Int,
-        explicitEndlessSeed: Track? = null,
-        preserveRetryState: Boolean = false
-    ) {
+    private fun playIndexInternal(index: Int, explicitEndlessSeed: Track? = null) {
         val list = _state.value.queue
         if (index !in list.indices) return
         val rawTrack = list[index]
         recordRecentKey(rawTrack.trackKey)
-        if (!preserveRetryState) {
-            retriedTrackKeys.remove(rawTrack.trackKey)
-        }
-        resolvePlayJob?.cancel()
-        resolvePlayJob = scope.launch {
+        scope.launch {
             val resolved = api.resolvePlayableTrack(rawTrack)
-            if (!isActive || _state.value.queue.getOrNull(index)?.trackKey != rawTrack.trackKey) {
-                return@launch
-            }
             val updatedQueue = _state.value.queue.toMutableList()
             if (index in updatedQueue.indices) {
                 updatedQueue[index] = resolved
             }
-            if (!resolved.streamUrl.startsWith("http://") && !resolved.streamUrl.startsWith("https://")) {
+            val hasSupportedScheme = resolved.streamUrl.startsWith("http://") ||
+                resolved.streamUrl.startsWith("https://") ||
+                resolved.streamUrl.startsWith("content://") ||
+                resolved.streamUrl.startsWith("file://")
+            if (!hasSupportedScheme) {
                 _state.update {
                     it.copy(
                         queue = updatedQueue,
@@ -813,9 +601,6 @@ class PlayerManager(
         val mutable = current.queue.toMutableList()
         mutable.removeAt(index)
         if (mutable.isEmpty()) {
-            resolvePlayJob?.cancel()
-            resolvePlayJob = null
-            retriedTrackKeys.clear()
             mediaController?.stop()
             mediaController?.clearMediaItems()
             _state.update {
@@ -931,9 +716,6 @@ class PlayerManager(
 
     fun dismissPlayback() {
         stopProgressLoop()
-        resolvePlayJob?.cancel()
-        resolvePlayJob = null
-        retriedTrackKeys.clear()
         lyricsJob?.cancel()
         lyricsJob = null
         endlessRadioJob?.cancel()
@@ -988,17 +770,18 @@ class PlayerManager(
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album.ifBlank { track.source.displayName })
-        if (track.artworkUrl.startsWith("https://")) {
+        if (track.artworkUrl.startsWith("https://") ||
+            track.artworkUrl.startsWith("http://") ||
+            track.artworkUrl.startsWith("content://") ||
+            track.artworkUrl.startsWith("file://")
+        ) {
             metadataBuilder.setArtworkUri(Uri.parse(track.artworkUrl))
         }
-        val builder = MediaItem.Builder()
+        return MediaItem.Builder()
             .setMediaId(track.trackKey)
             .setUri(track.streamUrl)
             .setMediaMetadata(metadataBuilder.build())
-        if (YouTubeStreamParser.isHlsStreamUrl(track.streamUrl)) {
-            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        }
-        return builder.build()
+            .build()
     }
 
     private fun startProgressLoop() {
@@ -1025,8 +808,6 @@ class PlayerManager(
 
     fun release() {
         stopProgressLoop()
-        resolvePlayJob?.cancel()
-        resolvePlayJob = null
         lyricsJob?.cancel()
         endlessRadioJob?.cancel()
         endlessRadioJob = null

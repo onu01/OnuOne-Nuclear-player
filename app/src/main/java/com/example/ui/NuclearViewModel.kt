@@ -10,9 +10,6 @@ import com.example.data.local.LocalMusicRepository
 import com.example.data.preferences.AppSettings
 import com.example.data.preferences.SourcePreferencesRepository
 import com.example.data.source.MusicSourceApi
-import com.example.model.AudioFocusActiveState
-import com.example.model.AudioFocusPolicyEngine
-import com.example.model.AudioFocusSettings
 import com.example.model.EqualizerConfig
 import com.example.model.EqualizerPreset
 import com.example.model.EqualizerUiState
@@ -23,16 +20,10 @@ import com.example.model.LocalAudioFormat
 import com.example.model.LocalAudioMetadataHelper
 import com.example.model.LocalMusicUiState
 import com.example.model.MusicSource
-import com.example.model.PhoneCallFocusBehavior
 import com.example.model.PlaylistTrackDoc
 import com.example.model.RegionalFocus
-import com.example.model.ReplayGainActiveState
-import com.example.model.ReplayGainCalculator
-import com.example.model.ReplayGainSettings
-import com.example.model.SleepTimerMode
 import com.example.model.SleepTimerState
 import com.example.model.Track
-import com.example.model.TransientFocusBehavior
 import com.example.model.UserPlaylistDoc
 import com.example.model.VisualizerFrame
 import com.example.model.interpolateGains
@@ -116,8 +107,6 @@ class NuclearViewModel(
 
     val playbackState: StateFlow<PlaybackUiState> = playerManager.state
     val sleepTimerState: StateFlow<SleepTimerState> = playerManager.sleepTimerState
-    val audioFocusState: StateFlow<AudioFocusActiveState> = playerManager.audioFocusState
-    val replayGainState: StateFlow<ReplayGainActiveState> = playerManager.replayGainState
     val visualizerFrame: StateFlow<VisualizerFrame> = playerManager.visualizerFrame
 
     val favoritesState: StateFlow<UiState<List<FavoriteTrackDoc>>> =
@@ -297,12 +286,10 @@ class NuclearViewModel(
             }
         }
         viewModelScope.launch {
-            runCatching { prefsRepository.settingsFlow.first() }
-                .onSuccess { saved ->
-                    _equalizerConfig.value = saved.equalizer
-                    playerManager.applyEqualizerConfig(saved.equalizer)
-                    playerManager.applyAudioFocusSettings(saved.audioFocus)
-                    playerManager.applyReplayGainSettings(saved.replayGain)
+            runCatching { prefsRepository.settingsFlow.first().equalizer }
+                .onSuccess { savedEq ->
+                    _equalizerConfig.value = savedEq
+                    playerManager.applyEqualizerConfig(savedEq)
                 }
         }
         viewModelScope.launch {
@@ -659,24 +646,6 @@ class NuclearViewModel(
         _snackbarMessage.value = "Sleep timer set for ${minutes}m"
     }
 
-    fun startEndOfTrackSleepTimer() {
-        val current = playbackState.value.currentTrack
-        if (current?.liveStream == true) {
-            _snackbarMessage.value = "End of track isn't available for live radio streams"
-            return
-        }
-        playerManager.startEndOfTrackSleepTimer()
-        _snackbarMessage.value = if (current != null) {
-            "Stopping after \"${current.title}\""
-        } else {
-            "Sleep timer set for end of current track"
-        }
-    }
-
-    fun setSleepFadeOutEnabled(enabled: Boolean) {
-        playerManager.setSleepFadeOutEnabled(enabled)
-    }
-
     fun extendSleepTimer(extraMinutes: Int = 5) {
         playerManager.extendSleepTimer(extraMinutes)
         _snackbarMessage.value = "Added ${extraMinutes}m to sleep timer"
@@ -687,11 +656,8 @@ class NuclearViewModel(
         _snackbarMessage.value = "Sleep timer turned off"
     }
 
-    fun onSleepTimerCompleted(mode: SleepTimerMode = SleepTimerMode.DURATION) {
-        _snackbarMessage.value = when (mode) {
-            SleepTimerMode.END_OF_TRACK -> "End of track reached • Playback stopped"
-            else -> "Sleep timer finished • Playback stopped"
-        }
+    fun onSleepTimerCompleted() {
+        _snackbarMessage.value = "Sleep timer finished • Playback paused"
     }
 
     fun toggleFavorite(track: Track) {
@@ -933,59 +899,6 @@ class NuclearViewModel(
         viewModelScope.launch {
             prefsRepository.saveEqualizerConfig(updated)
         }
-    }
-
-    fun updateAudioFocusSettings(updated: AudioFocusSettings) {
-        val normalized = updated.copy(
-            duckVolumePercent = AudioFocusPolicyEngine.normalizeDuckPercent(updated.duckVolumePercent)
-        )
-        playerManager.applyAudioFocusSettings(normalized)
-        viewModelScope.launch {
-            prefsRepository.saveAudioFocusSettings(normalized)
-        }
-    }
-
-    fun setPhoneCallBehavior(behavior: PhoneCallFocusBehavior) {
-        updateAudioFocusSettings(settings.value.audioFocus.copy(phoneCallBehavior = behavior))
-    }
-
-    fun setTransientFocusBehavior(behavior: TransientFocusBehavior) {
-        updateAudioFocusSettings(settings.value.audioFocus.copy(transientBehavior = behavior))
-    }
-
-    fun setDuckVolumePercent(percent: Int) {
-        updateAudioFocusSettings(settings.value.audioFocus.copy(duckVolumePercent = percent))
-    }
-
-    fun previewDuckVolume() {
-        playerManager.previewDuckVolume()
-        if (playbackState.value.currentTrack == null) {
-            _snackbarMessage.value = "Start playing any track to hear the duck volume preview"
-        } else {
-            _snackbarMessage.value = "Previewing ${settings.value.audioFocus.duckVolumePercent}% duck level for 2.5s"
-        }
-    }
-
-    fun updateReplayGainSettings(updated: ReplayGainSettings) {
-        val normalized = updated.copy(
-            targetLoudnessLufs = ReplayGainCalculator.normalizeTargetLufs(updated.targetLoudnessLufs),
-            preampWithTagsDb = ReplayGainCalculator.normalizePreampDb(updated.preampWithTagsDb),
-            preampWithoutTagsDb = ReplayGainCalculator.normalizePreampDb(updated.preampWithoutTagsDb)
-        )
-        playerManager.applyReplayGainSettings(normalized)
-        viewModelScope.launch {
-            prefsRepository.saveReplayGainSettings(normalized)
-        }
-    }
-
-    fun resetReplayGainDefaults() {
-        updateReplayGainSettings(ReplayGainSettings())
-        _snackbarMessage.value = "ReplayGain reset to default (-16.0 LUFS)"
-    }
-
-    fun clearLearnedReplayGainCache() {
-        playerManager.clearLearnedReplayGainCache()
-        _snackbarMessage.value = "Cleared learned stream loudness profiles"
     }
 
     fun requiredAudioPermission(): String = localMusicRepository.requiredAudioPermission()

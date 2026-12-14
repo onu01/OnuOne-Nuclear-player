@@ -5,21 +5,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.floatPreferencesKey
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.model.AudioFocusPolicyEngine
-import com.example.model.AudioFocusSettings
 import com.example.model.EqualizerConfig
 import com.example.model.EqualizerPreset
 import com.example.model.MusicSource
-import com.example.model.PhoneCallFocusBehavior
-import com.example.model.ReplayGainCalculator
-import com.example.model.ReplayGainMode
-import com.example.model.ReplayGainSettings
-import com.example.model.TransientFocusBehavior
 import com.example.ui.theme.DynamicColorMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -32,9 +23,7 @@ data class AppSettings(
     val dynamicColorMode: DynamicColorMode = DynamicColorMode.ALBUM_ART,
     val equalizer: EqualizerConfig = EqualizerConfig(),
     val endlessRadioEnabled: Boolean = true,
-    val localFolderUris: Set<String> = emptySet(),
-    val audioFocus: AudioFocusSettings = AudioFocusSettings(),
-    val replayGain: ReplayGainSettings = ReplayGainSettings()
+    val localFolderUris: Set<String> = emptySet()
 )
 
 class SourcePreferencesRepository(private val context: Context) {
@@ -51,22 +40,6 @@ class SourcePreferencesRepository(private val context: Context) {
     private val eqBandGainsKey = stringPreferencesKey("eq_band_gains")
     private val endlessRadioEnabledKey = booleanPreferencesKey("endless_radio_enabled")
     private val localFolderUrisKey = stringSetPreferencesKey("local_folder_uris")
-
-    private val afRespectKey = booleanPreferencesKey("audio_focus_respect")
-    private val afCallBehaviorKey = stringPreferencesKey("audio_focus_call_behavior")
-    private val afDuckPercentKey = intPreferencesKey("audio_focus_duck_percent")
-    private val afTransientBehaviorKey = stringPreferencesKey("audio_focus_transient_behavior")
-    private val afBecomingNoisyKey = booleanPreferencesKey("audio_focus_becoming_noisy")
-    private val afAutoResumeKey = booleanPreferencesKey("audio_focus_auto_resume")
-    private val afPermanentPauseKey = booleanPreferencesKey("audio_focus_permanent_pause")
-
-    private val rgEnabledKey = booleanPreferencesKey("rg_enabled")
-    private val rgModeKey = stringPreferencesKey("rg_mode")
-    private val rgTargetLufsKey = floatPreferencesKey("rg_target_lufs")
-    private val rgPreampTagsKey = floatPreferencesKey("rg_preamp_tags_db")
-    private val rgPreampUntaggedKey = floatPreferencesKey("rg_preamp_untagged_db")
-    private val rgPreventClippingKey = booleanPreferencesKey("rg_prevent_clipping")
-    private val rgAdaptiveKey = booleanPreferencesKey("rg_adaptive_enabled")
 
     val settingsFlow: Flow<AppSettings> = context.nuclearDataStore.data.map { prefs ->
         val rawSet = prefs[enabledSourcesKey]
@@ -104,31 +77,7 @@ class SourcePreferencesRepository(private val context: Context) {
                 bandGainsDb = parsedGains
             ),
             endlessRadioEnabled = prefs[endlessRadioEnabledKey] ?: true,
-            localFolderUris = prefs[localFolderUrisKey] ?: emptySet(),
-            audioFocus = AudioFocusSettings(
-                respectAudioFocus = prefs[afRespectKey] ?: true,
-                phoneCallBehavior = PhoneCallFocusBehavior.fromId(prefs[afCallBehaviorKey]),
-                duckVolumePercent = AudioFocusPolicyEngine.normalizeDuckPercent(prefs[afDuckPercentKey] ?: 20),
-                transientBehavior = TransientFocusBehavior.fromId(prefs[afTransientBehaviorKey]),
-                pauseOnBecomingNoisy = prefs[afBecomingNoisyKey] ?: true,
-                autoResumeAfterFocusGain = prefs[afAutoResumeKey] ?: true,
-                pauseOnPermanentLoss = prefs[afPermanentPauseKey] ?: true
-            ),
-            replayGain = ReplayGainSettings(
-                enabled = prefs[rgEnabledKey] ?: true,
-                mode = ReplayGainMode.fromId(prefs[rgModeKey]),
-                targetLoudnessLufs = ReplayGainCalculator.normalizeTargetLufs(
-                    prefs[rgTargetLufsKey] ?: -16.0f
-                ),
-                preampWithTagsDb = ReplayGainCalculator.normalizePreampDb(
-                    prefs[rgPreampTagsKey] ?: 0.0f
-                ),
-                preampWithoutTagsDb = ReplayGainCalculator.normalizePreampDb(
-                    prefs[rgPreampUntaggedKey] ?: 0.0f
-                ),
-                preventClipping = prefs[rgPreventClippingKey] ?: true,
-                adaptiveLoudnessEnabled = prefs[rgAdaptiveKey] ?: true
-            )
+            localFolderUris = prefs[localFolderUrisKey] ?: emptySet()
         )
     }
 
@@ -198,30 +147,6 @@ class SourcePreferencesRepository(private val context: Context) {
     suspend fun setEndlessRadioEnabled(enabled: Boolean) {
         context.nuclearDataStore.edit { prefs ->
             prefs[endlessRadioEnabledKey] = enabled
-        }
-    }
-
-    suspend fun saveAudioFocusSettings(settings: AudioFocusSettings) {
-        context.nuclearDataStore.edit { prefs ->
-            prefs[afRespectKey] = settings.respectAudioFocus
-            prefs[afCallBehaviorKey] = settings.phoneCallBehavior.id
-            prefs[afDuckPercentKey] = AudioFocusPolicyEngine.normalizeDuckPercent(settings.duckVolumePercent)
-            prefs[afTransientBehaviorKey] = settings.transientBehavior.id
-            prefs[afBecomingNoisyKey] = settings.pauseOnBecomingNoisy
-            prefs[afAutoResumeKey] = settings.autoResumeAfterFocusGain
-            prefs[afPermanentPauseKey] = settings.pauseOnPermanentLoss
-        }
-    }
-
-    suspend fun saveReplayGainSettings(settings: ReplayGainSettings) {
-        context.nuclearDataStore.edit { prefs ->
-            prefs[rgEnabledKey] = settings.enabled
-            prefs[rgModeKey] = settings.mode.id
-            prefs[rgTargetLufsKey] = ReplayGainCalculator.normalizeTargetLufs(settings.targetLoudnessLufs)
-            prefs[rgPreampTagsKey] = ReplayGainCalculator.normalizePreampDb(settings.preampWithTagsDb)
-            prefs[rgPreampUntaggedKey] = ReplayGainCalculator.normalizePreampDb(settings.preampWithoutTagsDb)
-            prefs[rgPreventClippingKey] = settings.preventClipping
-            prefs[rgAdaptiveKey] = settings.adaptiveLoudnessEnabled
         }
     }
 

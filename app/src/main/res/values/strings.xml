@@ -31,12 +31,9 @@
     <string name="equalizer_bands_label">Frequency Bands</string>
     <string name="equalizer_reset">Reset to Flat</string>
     <string name="sleep_timer_title">Sleep Timer</string>
-    <string name="sleep_timer_subtitle">Automatically stop playback after a set duration or when the current track ends</string>
+    <string name="sleep_timer_subtitle">Automatically pause playback when the countdown ends</string>
     <string name="sleep_timer_turn_off">Turn Off</string>
     <string name="sleep_timer_add_5m">+5 min</string>
-    <string name="sleep_timer_end_of_track">End of current track</string>
-    <string name="sleep_timer_fade_out">Smooth volume fade-out</string>
-    <string name="sleep_timer_custom_duration">Custom Duration</string>
     <string name="visualizer_title">Audio Analyzer</string>
     <string name="visualizer_idle_hint">Tap Play for live Media3 spectrum &amp; waveform</string>
     <string name="endless_radio_title">Endless Radio</string>
@@ -55,21 +52,4 @@
     <string name="local_scanning_status">Scanning storage for MP3 &amp; FLAC files...</string>
     <string name="empty_local_title">No Local Audio Indexed</string>
     <string name="empty_local_subtitle">Tap Scan Device to index MP3 and FLAC music on your device, or pick a specific folder.</string>
-    <string name="audio_focus_title">Calls &amp; Audio Focus</string>
-    <string name="audio_focus_subtitle">Control how playback reacts to phone calls, alerts, and headphones</string>
-    <string name="audio_focus_call_section">Phone &amp; VoIP Calls</string>
-    <string name="audio_focus_duck_level">Duck Volume Level</string>
-    <string name="audio_focus_transient_section">Navigation &amp; Voice Alerts</string>
-    <string name="audio_focus_safeguards_section">Playback Safeguards</string>
-    <string name="replay_gain_title">ReplayGain Normalization</string>
-    <string name="replay_gain_subtitle">Balance loudness across local files, streams, podcasts, and radio</string>
-    <string name="replay_gain_mode_section">Normalization Mode</string>
-    <string name="replay_gain_target_lufs">Target Loudness (LUFS)</string>
-    <string name="replay_gain_preamp_section">Preamp Adjustments</string>
-    <string name="replay_gain_safeguards_section">Adaptive &amp; Peak Protection</string>
-    <string name="about_section_title">About</string>
-    <string name="about_developer_label">App Developer</string>
-    <string name="about_developer_name">MD Atikul Islam</string>
-    <string name="about_build_version_label">App Build Version</string>
-    <string name="about_github_cta">GitHub Repository</string>
 </resources>
