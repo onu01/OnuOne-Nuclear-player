@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
@@ -64,10 +65,13 @@ import com.example.model.AudioFocusActiveState
 import com.example.model.EqualizerUiState
 import com.example.model.LocalMusicUiState
 import com.example.model.MusicSource
+import com.example.model.ReplayGainActiveState
 import com.example.model.SleepTimerState
 import com.example.model.formatSleepCountdown
+import com.example.ui.components.AboutSectionCard
 import com.example.ui.components.EqualizerMiniBarsPreview
 import com.example.ui.components.SourceBadge
+import com.example.ui.components.formatSignedDb
 import com.example.ui.theme.DynamicColorMode
 import com.example.ui.theme.MonoLabelStyle
 
@@ -79,6 +83,7 @@ fun SourcesScreen(
     sleepTimerState: SleepTimerState,
     localMusicState: LocalMusicUiState = LocalMusicUiState(),
     audioFocusState: AudioFocusActiveState = AudioFocusActiveState.IDLE,
+    replayGainState: ReplayGainActiveState = ReplayGainActiveState(),
     userEmail: String?,
     userDisplayName: String?,
     onToggleSource: (MusicSource, Boolean) -> Unit,
@@ -88,6 +93,7 @@ fun SourcesScreen(
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenAudioFocus: () -> Unit = {},
+    onOpenReplayGain: () -> Unit = {},
     onScanLocalMusic: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -428,10 +434,10 @@ fun SourcesScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (sleepTimerState.isActive) {
-                                "Active • Pausing in ${formatSleepCountdown(sleepTimerState.remainingMs)}"
-                            } else {
-                                "Off • Auto-pause after 15m, 30m, 45m, or 60m"
+                            text = when {
+                                sleepTimerState.isEndOfTrack -> "Active • Stopping after current track"
+                                sleepTimerState.isActive -> "Active • Stopping in ${formatSleepCountdown(sleepTimerState.remainingMs)}"
+                                else -> "Off • Set timer or stop at end of track"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (sleepTimerState.isActive) {
@@ -594,6 +600,80 @@ fun SourcesScreen(
             }
         }
 
+        // ReplayGain Loudness Normalization Card
+        item {
+            val rgCfg = settings.replayGain
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenReplayGain)
+                    .testTag("sources_open_replay_gain_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (rgCfg.enabled) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Equalizer,
+                            contentDescription = null,
+                            tint = if (rgCfg.enabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.replay_gain_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (!rgCfg.enabled) {
+                                "Off • Plays raw track loudness"
+                            } else {
+                                "${rgCfg.mode.label} (${formatSignedDb(replayGainState.appliedGainDb)}) • Target ${String.format(java.util.Locale.US, "%.0f", rgCfg.targetLoudnessLufs)} LUFS"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (rgCfg.enabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Open ReplayGain Settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         item {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -718,6 +798,19 @@ fun SourcesScreen(
                     )
                 }
             }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.about_section_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+
+        item {
+            AboutSectionCard()
         }
 
         item { Spacer(modifier = Modifier.height(16.dp)) }

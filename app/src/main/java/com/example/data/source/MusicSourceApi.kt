@@ -378,10 +378,19 @@ class MusicSourceApi {
             track.streamUrl.startsWith(YTM_META_SCHEME) -> {
                 val videoId = track.streamUrl.removePrefix(YTM_META_SCHEME)
                 val resolved = providerClients.resolveYouTubeMusicStream(videoId)
-                if (resolved != null) {
+                if (resolved != null && resolved.url.startsWith("http")) {
+                    val formatLabel = when {
+                        resolved.isHls -> "HLS Audio"
+                        resolved.mimeType.contains("mp4", ignoreCase = true) ||
+                            resolved.mimeType.contains("m4a", ignoreCase = true) -> "M4A Audio"
+                        resolved.mimeType.contains("webm", ignoreCase = true) ||
+                            resolved.mimeType.contains("opus", ignoreCase = true) -> "Opus Audio"
+                        else -> track.bitrateLabel
+                    }
                     track.copy(
-                        streamUrl = resolved.first,
-                        durationSec = track.durationSec.takeIf { it > 0 } ?: resolved.second
+                        streamUrl = resolved.url,
+                        durationSec = track.durationSec.takeIf { it > 0 } ?: resolved.durationSec,
+                        bitrateLabel = formatLabel
                     )
                 } else {
                     track
@@ -523,15 +532,12 @@ class MusicSourceApi {
         val configured = enabledSources.filter { it.isConfigured() }.toSet()
         if (configured.isEmpty()) return@coroutineScope emptyList()
 
-        val remoteConfigured = configured.filter { it != MusicSource.LOCAL }.toSet()
-        if (remoteConfigured.isEmpty()) return@coroutineScope emptyList()
-
         val searchSources = if (seed.source == MusicSource.PODCAST) {
-            remoteConfigured.filter { it != MusicSource.RADIO }.toSet()
+            configured.filter { it != MusicSource.RADIO }.toSet()
         } else {
-            remoteConfigured.filter { it != MusicSource.RADIO && it != MusicSource.PODCAST }.toSet()
+            configured.filter { it != MusicSource.RADIO && it != MusicSource.PODCAST }.toSet()
         }.ifEmpty {
-            remoteConfigured.filter { it != MusicSource.RADIO }.toSet()
+            configured.filter { it != MusicSource.RADIO }.toSet()
         }
 
         val queries = EndlessRadioPlanner.buildSimilarityQueries(seed)

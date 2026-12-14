@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -88,11 +89,13 @@ import com.example.model.AudioFocusActiveState
 import com.example.model.AudioFocusSettings
 import com.example.model.EqualizerUiState
 import com.example.model.PhoneCallFocusBehavior
+import com.example.model.ReplayGainActiveState
+import com.example.model.ReplayGainSettings
 import com.example.model.SleepTimerState
 import com.example.model.Track
 import com.example.model.VisualizerFrame
 import com.example.model.VisualizerMode
-import com.example.model.formatSleepCountdown
+import com.example.model.formatSleepBadgeLabel
 import com.example.player.PlaybackUiState
 import com.example.ui.components.CompactVisualizerStrip
 import com.example.ui.components.EmptyStateCard
@@ -101,6 +104,7 @@ import com.example.ui.components.SourceBadge
 import com.example.ui.components.StudioVisualizerStage
 import com.example.ui.components.SyncedLyricsView
 import com.example.ui.components.TrackArtwork
+import com.example.ui.components.formatSignedDb
 import com.example.ui.components.formatTimeMs
 import com.example.ui.theme.MonoLabelStyle
 
@@ -129,7 +133,10 @@ fun NowPlayingSheet(
     visualizerFrame: VisualizerFrame = VisualizerFrame(),
     audioFocusSettings: AudioFocusSettings = AudioFocusSettings(),
     audioFocusState: AudioFocusActiveState = AudioFocusActiveState.IDLE,
-    onOpenAudioFocus: () -> Unit = {}
+    onOpenAudioFocus: () -> Unit = {},
+    replayGainSettings: ReplayGainSettings = ReplayGainSettings(),
+    replayGainState: ReplayGainActiveState = ReplayGainActiveState(),
+    onOpenReplayGain: () -> Unit = {}
 ) {
     val track = playbackState.currentTrack ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -248,7 +255,10 @@ fun NowPlayingSheet(
                     onToggleEndlessRadio = { onToggleEndlessRadio(!playbackState.endlessRadioEnabled) },
                     audioFocusSettings = audioFocusSettings,
                     audioFocusState = audioFocusState,
-                    onOpenAudioFocus = onOpenAudioFocus
+                    onOpenAudioFocus = onOpenAudioFocus,
+                    replayGainSettings = replayGainSettings,
+                    replayGainState = replayGainState,
+                    onOpenReplayGain = onOpenReplayGain
                 )
                 1 -> LyricsSection(
                     playbackState = playbackState,
@@ -287,7 +297,10 @@ private fun PlayerControlsSection(
     onToggleEndlessRadio: () -> Unit,
     audioFocusSettings: AudioFocusSettings = AudioFocusSettings(),
     audioFocusState: AudioFocusActiveState = AudioFocusActiveState.IDLE,
-    onOpenAudioFocus: () -> Unit = {}
+    onOpenAudioFocus: () -> Unit = {},
+    replayGainSettings: ReplayGainSettings = ReplayGainSettings(),
+    replayGainState: ReplayGainActiveState = ReplayGainActiveState(),
+    onOpenReplayGain: () -> Unit = {}
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -488,11 +501,11 @@ private fun PlayerControlsSection(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = if (sleepTimerState.isActive) {
-                            formatSleepCountdown(sleepTimerState.remainingMs)
-                        } else {
-                            "Sleep"
-                        },
+                        text = formatSleepBadgeLabel(
+                            state = sleepTimerState,
+                            trackPositionMs = playbackState.positionMs,
+                            trackDurationMs = playbackState.durationMs
+                        ),
                         style = MonoLabelStyle,
                         color = if (sleepTimerState.isActive) {
                             MaterialTheme.colorScheme.secondary
@@ -592,6 +605,48 @@ private fun PlayerControlsSection(
                         color = if (audioFocusState.isDucked) {
                             MaterialTheme.colorScheme.tertiary
                         } else if (focusHighlight) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+            Surface(
+                color = if (replayGainSettings.enabled) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenReplayGain)
+                    .testTag("now_playing_replay_gain_chip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = null,
+                        tint = if (replayGainSettings.enabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (replayGainSettings.enabled) {
+                            "RG: ${formatSignedDb(replayGainState.appliedGainDb)}"
+                        } else {
+                            "RG: Off"
+                        },
+                        style = MonoLabelStyle,
+                        color = if (replayGainSettings.enabled) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant

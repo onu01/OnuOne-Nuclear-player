@@ -99,7 +99,7 @@ import com.example.model.MusicSource
 import com.example.model.SleepTimerState
 import com.example.model.Track
 import com.example.model.UserPlaylistDoc
-import com.example.model.formatSleepCountdown
+import com.example.model.formatSleepBadgeLabel
 import com.example.player.PlaybackUiState
 import com.example.ui.theme.LocalNuclearColors
 import com.example.ui.theme.MonoLabelStyle
@@ -809,7 +809,11 @@ fun MiniPlayerBar(
                                             modifier = Modifier.size(11.dp)
                                         )
                                         Text(
-                                            text = formatSleepCountdown(sleepTimerState.remainingMs),
+                                            text = formatSleepBadgeLabel(
+                                                state = sleepTimerState,
+                                                trackPositionMs = playbackState.positionMs,
+                                                trackDurationMs = playbackState.durationMs
+                                            ),
                                             style = MonoLabelStyle,
                                             color = MaterialTheme.colorScheme.secondary
                                         )

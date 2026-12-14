@@ -26,6 +26,10 @@ import com.example.model.MusicSource
 import com.example.model.PhoneCallFocusBehavior
 import com.example.model.PlaylistTrackDoc
 import com.example.model.RegionalFocus
+import com.example.model.ReplayGainActiveState
+import com.example.model.ReplayGainCalculator
+import com.example.model.ReplayGainSettings
+import com.example.model.SleepTimerMode
 import com.example.model.SleepTimerState
 import com.example.model.Track
 import com.example.model.TransientFocusBehavior
@@ -113,6 +117,7 @@ class NuclearViewModel(
     val playbackState: StateFlow<PlaybackUiState> = playerManager.state
     val sleepTimerState: StateFlow<SleepTimerState> = playerManager.sleepTimerState
     val audioFocusState: StateFlow<AudioFocusActiveState> = playerManager.audioFocusState
+    val replayGainState: StateFlow<ReplayGainActiveState> = playerManager.replayGainState
     val visualizerFrame: StateFlow<VisualizerFrame> = playerManager.visualizerFrame
 
     val favoritesState: StateFlow<UiState<List<FavoriteTrackDoc>>> =
@@ -297,6 +302,7 @@ class NuclearViewModel(
                     _equalizerConfig.value = saved.equalizer
                     playerManager.applyEqualizerConfig(saved.equalizer)
                     playerManager.applyAudioFocusSettings(saved.audioFocus)
+                    playerManager.applyReplayGainSettings(saved.replayGain)
                 }
         }
         viewModelScope.launch {
@@ -653,6 +659,24 @@ class NuclearViewModel(
         _snackbarMessage.value = "Sleep timer set for ${minutes}m"
     }
 
+    fun startEndOfTrackSleepTimer() {
+        val current = playbackState.value.currentTrack
+        if (current?.liveStream == true) {
+            _snackbarMessage.value = "End of track isn't available for live radio streams"
+            return
+        }
+        playerManager.startEndOfTrackSleepTimer()
+        _snackbarMessage.value = if (current != null) {
+            "Stopping after \"${current.title}\""
+        } else {
+            "Sleep timer set for end of current track"
+        }
+    }
+
+    fun setSleepFadeOutEnabled(enabled: Boolean) {
+        playerManager.setSleepFadeOutEnabled(enabled)
+    }
+
     fun extendSleepTimer(extraMinutes: Int = 5) {
         playerManager.extendSleepTimer(extraMinutes)
         _snackbarMessage.value = "Added ${extraMinutes}m to sleep timer"
@@ -663,8 +687,11 @@ class NuclearViewModel(
         _snackbarMessage.value = "Sleep timer turned off"
     }
 
-    fun onSleepTimerCompleted() {
-        _snackbarMessage.value = "Sleep timer finished • Playback paused"
+    fun onSleepTimerCompleted(mode: SleepTimerMode = SleepTimerMode.DURATION) {
+        _snackbarMessage.value = when (mode) {
+            SleepTimerMode.END_OF_TRACK -> "End of track reached • Playback stopped"
+            else -> "Sleep timer finished • Playback stopped"
+        }
     }
 
     fun toggleFavorite(track: Track) {
@@ -937,6 +964,28 @@ class NuclearViewModel(
         } else {
             _snackbarMessage.value = "Previewing ${settings.value.audioFocus.duckVolumePercent}% duck level for 2.5s"
         }
+    }
+
+    fun updateReplayGainSettings(updated: ReplayGainSettings) {
+        val normalized = updated.copy(
+            targetLoudnessLufs = ReplayGainCalculator.normalizeTargetLufs(updated.targetLoudnessLufs),
+            preampWithTagsDb = ReplayGainCalculator.normalizePreampDb(updated.preampWithTagsDb),
+            preampWithoutTagsDb = ReplayGainCalculator.normalizePreampDb(updated.preampWithoutTagsDb)
+        )
+        playerManager.applyReplayGainSettings(normalized)
+        viewModelScope.launch {
+            prefsRepository.saveReplayGainSettings(normalized)
+        }
+    }
+
+    fun resetReplayGainDefaults() {
+        updateReplayGainSettings(ReplayGainSettings())
+        _snackbarMessage.value = "ReplayGain reset to default (-16.0 LUFS)"
+    }
+
+    fun clearLearnedReplayGainCache() {
+        playerManager.clearLearnedReplayGainCache()
+        _snackbarMessage.value = "Cleared learned stream loudness profiles"
     }
 
     fun requiredAudioPermission(): String = localMusicRepository.requiredAudioPermission()
